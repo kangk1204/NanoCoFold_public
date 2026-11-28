@@ -2,7 +2,7 @@
 from html.parser import HTMLParser
 import json
 import os
-from pathlib import Path
+import re
 
 import pandas as pd
 import pytest
@@ -134,9 +134,13 @@ def test_report_runtime_subsets_known_captions_and_escapes_script_end(tmp_path, 
     source = source.replace('"미평가": "Not evaluated"', '"미평가": "</script><img id=bad>"')
     (tmp_path / "platform-i18n.js").write_text(source)
     monkeypatch.setattr(report, "TEMPLATE_DIR", tmp_path)
-    runtime = report._report_i18n_runtime('<span data-report-i18n>미평가</span><pre>완료</pre>')
+    runtime = report._report_i18n_runtime(
+        '<span data-report-i18n>미평가</span><span data-report-i18n>지정 부위 접촉률</span><pre>완료</pre>'
+    )
     assert "</script" not in runtime.lower() and r"<\/script>" in runtime
     assert '"미평가":' in runtime and '"미평가 지표: ":' not in runtime
+    aliases = json.loads(re.search(r"const NCF_LEGACY_TERMS = Object.freeze\((\{[\s\S]*?\})\);", runtime)[1])
+    assert aliases == {"지정 부위 접촉률": "지정 결합 부위 접촉률"}
     # The raw pre value is not a catalog-selection input.
     assert '"완료": "Complete"' not in runtime
 

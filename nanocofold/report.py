@@ -444,19 +444,25 @@ def _report_i18n_runtime(document: str) -> str:
             ranking_clauses.update(re.split(r"(?<=\.)\s+", value))
     captions.values.update(ranking_clauses)
     source = (TEMPLATE_DIR / "platform-i18n.js").read_text(encoding="utf-8")
-    pattern = r"const NCF_TRANSLATIONS = Object.freeze\((\{[\s\S]*?\})\);"
-    catalog_match = re.search(pattern, source)
-    if catalog_match is None:
-        raise ValueError("Packaged report translation catalog is missing")
-    catalog = json.loads(catalog_match[1])
     normalized = {" ".join(value.split()) for value in captions.values}
-    selected = {}
-    for key, value in catalog.items():
-        parts = re.split(r"(\{\d+\})", key)
-        dynamic = "".join(r"[\s\S]*?" if re.fullmatch(r"\{\d+\}", part) else re.escape(part) for part in parts)
-        if " ".join(key.split()) in normalized or (len(parts) > 1 and any(re.fullmatch(dynamic, text) for text in captions.values)):
-            selected[key] = value
-    source = source[:catalog_match.start(1)] + json.dumps(selected, ensure_ascii=False) + source[catalog_match.end(1):]
+
+    def compact_catalog(match):
+        selected = {}
+        for key, value in json.loads(match[2]).items():
+            if " ".join(key.split()) in normalized:
+                selected[key] = value
+                continue
+            parts = re.split(r"(\{\d+\})", key)
+            if len(parts) > 1:
+                dynamic = "".join(r"[\s\S]*?" if i % 2 else re.escape(part) for i, part in enumerate(parts))
+                if any(re.fullmatch(dynamic, text) for text in captions.values):
+                    selected[key] = value
+        return f"const {match[1]} = Object.freeze({json.dumps(selected, ensure_ascii=False)});"
+
+    pattern = r"const (NCF_TRANSLATIONS|NCF_LEGACY_TERMS) = Object\.freeze\((\{[\s\S]*?\})\);"
+    source, count = re.subn(pattern, compact_catalog, source)
+    if count != 2:
+        raise ValueError("Packaged report translation catalogs are missing")
     return source.replace("</", "<\\/")
 
 

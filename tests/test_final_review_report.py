@@ -133,7 +133,7 @@ def test_viewer_none_has_no_viewer_limit_notice_and_truncation_is_readable(tmp_p
     parsed = ReportText(document)
     text = "".join(parsed.text)
     assert "대표 구조 최대" not in text
-    assert "설정에 따라 구조 뷰어를 표시하지 않습니다" in text
+    assert "저장된 구조·PAE와 평가표는 출처·산출물에서 여세요." in text
     assert "표적 구조 절단" in parsed.cells and "원본 잔기 250개" in text
     assert "유지 잔기 80개" in text and "유지 구간: 3-82" in text
     truncation_row = parsed.cells[parsed.cells.index("표적 구조 절단") + 1]

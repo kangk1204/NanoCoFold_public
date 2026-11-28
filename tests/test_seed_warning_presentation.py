@@ -26,10 +26,11 @@ const warnings=[
  'ESM env 를 찾지 못해 ESM 서열 점수를 결측(NaN)으로 기록합니다. envs/setup_esm.sh 를 실행하세요.',
  '소수성 잔기가 2개입니다. 자동 결합 부위의 소수성 패치 기준(≥3)은 탐색용 휴리스틱이며, 실제 결합이나 설계 성공을 보장하지 않습니다.',
 ];
-for(const raw of warnings){
+const koreanCaptions=[warnings[0], '소수성 잔기 2개 · 자동 추천 기준 3개 이상'];
+for(const [index,raw] of warnings.entries()){
  const message=context.I18N.term(raw);
  context.I18N.setLanguage('en',{persist:false});assert.doesNotMatch(context.I18N.value(message),/[가-힣]/);
- context.I18N.setLanguage('ko',{persist:false});assert.equal(context.I18N.value(message),raw);
+ context.I18N.setLanguage('ko',{persist:false});assert.equal(context.I18N.value(message),koreanCaptions[index]);
  context.I18N.setLanguage('en',{persist:false});assert.doesNotMatch(context.I18N.value(message),/[가-힣]/);
 }
 assert.equal(context.I18N.value(context.I18N.term('연구자 메모 '+warnings[1])),'연구자 메모 '+warnings[1]);

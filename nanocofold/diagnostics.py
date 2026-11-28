@@ -72,6 +72,12 @@ def doctor(cfg: dict, smoke: bool = False, *, environment_only: bool = False) ->
         engines[engine] = report
         checks.extend(report["checks"])
 
+    if not environment_only and _uses_reviewed_screen_cache(cfg):
+        msa = engines.get("colabfold", {}).get("msa", {})
+        if msa.get("stage") != "reviewed_input_cache":
+            msa = _screen_input_msa_check(cfg)
+        checks.append(_check("comparison.input_msa", msa["ok"], True, "reviewed_input_cache", msa))
+
     smoke_report = _smoke(cfg, mode, active_engines + followup_engines, engines) if smoke else _skipped_smoke()
     evidence["smoke"] = smoke_report
     if smoke:
@@ -293,6 +299,44 @@ def _probe_engine(cfg: dict, engine: str, gpu: dict[str, Any], *, environment_on
     return report
 
 
+def _uses_reviewed_screen_cache(cfg: dict) -> bool:
+    return (cfg_get(cfg, "run.mode") == "screen" and bool(cfg_get(cfg, "screen.comparison.enabled"))
+            and bool(cfg_get(cfg, "screen.vhh_fasta")) and not cfg_get(cfg, "specificity.enabled")
+            and not cfg_get(cfg, "run.mock") and not cfg_get(cfg, "run.dry_run")
+            and cfg_get(cfg, "screen.colabfold.msa_source", "cache") == "cache")
+
+
+def _screen_input_msa_check(cfg: dict) -> dict:
+    """Verify the exact monomers the comparison will consume before any target prediction."""
+    from . import screen, target_prep
+    from .colabfold_msa import cached_monomer
+
+    result = {"ok": False, "stage": "reviewed_input_cache", "network_requests": 0}
+    try:
+        target = {"sequence": target_prep.resolve_target_sequence(cfg), "aux_chains": target_prep._parse_aux_chains(cfg)}
+        chains, _, binder = screen.complex_chain_records(target, "")
+        labels = {sequence: f"chain {chain}" for chain, sequence in chains.items() if chain != binder}
+        fasta = resolve_path(cfg, cfg_get(cfg, "screen.vhh_fasta"))
+        for row in screen.fasta_to_candidates(fasta).itertuples():
+            labels.setdefault(row.sequence, f"VHH {row.design_id}")
+
+        cache = resolve_path(cfg, cfg_get(cfg, "screen.colabfold.msa_cache_dir", "msa/monomer_cache"))
+        if cache is None:
+            raise ValueError("screen.colabfold.msa_cache_dir is required for cached comparisons")
+        missing = []
+        for sequence, label in labels.items():
+            try:
+                cached_monomer(cache, sequence)
+            except (OSError, ValueError):
+                missing.append(label)
+        result.update(ok=not missing, required_sequences=len(labels), verified_sequences=len(labels) - len(missing))
+        if missing:
+            result["blocker"] = f"Missing or invalid local MSA ({len(missing)}/{len(labels)}): " + ", ".join(missing[:5])
+    except (OSError, ValueError) as exc:
+        result["blocker"] = str(exc)
+    return result
+
+
 def _colabfold_msa_check(cfg):
     """Read-only MSA readiness. Exact generated-parent validation is run-local."""
     from .colabfold import settings
@@ -346,6 +390,8 @@ def _colabfold_msa_check(cfg):
                     "public_api_requests": 0,
                     "note": "Reviewed target and verified generated VHH sequences are searched locally before prediction.",
                     "blocker": None if installed else "로컬 MSA 서버의 설치·DB·연결 검증에 실패했습니다."}
+        if _uses_reviewed_screen_cache(cfg):
+            return _screen_input_msa_check(cfg)
         cache = resolve_path(cfg, cfg_get(cfg, "screen.colabfold.msa_cache_dir", "msa/monomer_cache"))
         receipts = sorted(cache.glob("*/receipt.json")) if cache and cache.is_dir() else []
         if not receipts or len(receipts) > 10000:

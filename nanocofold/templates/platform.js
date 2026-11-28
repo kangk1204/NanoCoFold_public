@@ -3380,6 +3380,7 @@ function diagnosticCaption(name) {
   const labels = {
     gpu: "NVIDIA GPU", smoke: "시험 실행",
     "report.viewer_asset": "3D 뷰어", "report.delivery_assets": "보고서·다운로드 구성 요소",
+    "comparison.input_msa": "입력 서열 MSA",
   };
   if (Object.hasOwn(labels, name)) return I18N.term(labels[name]);
   const [engine, kind] = String(name || "").split(".");
@@ -3394,6 +3395,12 @@ function diagnosticCaption(name) {
     ? I18N.concat([engines[engine], " · ", I18N.term(checks[kind])]) : String(name || "");
 }
 function diagnosticAction(check) {
+  if (check.name === "comparison.input_msa") {
+    const {verified_sequences: verified, required_sequences: required} = check.evidence || {};
+    const hint = I18N.term(check.ok ? "확인 완료" : "입력 서열에 맞는 로컬 MSA를 준비하세요.");
+    return Number.isSafeInteger(verified) && Number.isSafeInteger(required) && verified >= 0 && verified <= required
+      ? I18N.concat([`${verified}/${required} · `, hint]) : hint;
+  }
   if (check.ok) return "확인 완료";
   if (!check.required) return "이 선택 기능 없이 분석할 수 있습니다.";
   const name = String(check.name || "");
