@@ -175,8 +175,15 @@ def test_environment_once_then_review_and_explicit_analysis(supplied_server,lang
         jobs[0].update(state="complete",result_id="fixture-result")
         page.locator("#refresh-jobs").click()
         expect(page.locator("#job-actions")).to_contain_text("결과 열기" if language=="ko" else "Open results")
-        page.locator('.job-history summary').click()
-        page.locator('.job-history .job-row').click()
+        history = page.locator(".job-history")
+        if not history.evaluate("e=>e.open"):
+            history.locator("summary").click()
+        expect(history).to_have_js_property("open", True)
+        # Refresh replaces the job list. The user's explicit expansion must survive.
+        page.wait_for_function("!state.pollingJobs")
+        page.evaluate("refreshJobs()")
+        expect(history).to_have_js_property("open", True)
+        history.locator(".job-row").click()
         expect(page.locator("#job-detail")).to_contain_text("환경 확인" if language=="ko" else "environment check")
         expect(page.locator("#job-actions")).not_to_contain_text("결과 열기" if language=="ko" else "Open results")
         page.reload()

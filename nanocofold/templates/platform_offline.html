@@ -5988,8 +5988,11 @@ async function refreshJobs() {
     const history = state.jobs.filter(j => j.kind !== "analysis");
     if (history.length) {
       const details = el("details", null, "job-history");
-      details.open = !state.jobs.some(j => j.kind === "analysis") || history.some(j => j.id === state.job);
-      details.append(el("summary", I18N.term("환경 확인·설치 기록")), ...history.map(jobButton));
+      const defaultOpen = !state.jobs.some(j => j.kind === "analysis") || history.some(j => j.id === state.job);
+      details.open = state.jobHistoryOpen ?? defaultOpen;
+      const summary = el("summary", I18N.term("환경 확인·설치 기록"));
+      summary.addEventListener("click", () => { state.jobHistoryOpen = !details.open; });
+      details.append(summary, ...history.map(jobButton));
       $("job-list").append(details);
     }
     if (!state.jobs.length)
