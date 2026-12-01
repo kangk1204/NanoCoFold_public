@@ -212,3 +212,36 @@ def test_downloaded_report_opens_in_selected_language_without_browser_preference
         assert not errors
     finally:
         context.close()
+
+
+@browser_check
+@pytest.mark.parametrize("language", ["ko", "en"])
+def test_researcher_fixed_framework_review_can_select_engine_subset(supplied_server, page, language):
+    from playwright.sync_api import expect
+
+    _, url = supplied_server
+    page.goto(url + "?lang=" + language)
+    expect(page.locator("body")).to_have_attribute("data-startup", "ready")
+    page.locator(".novice-purpose-choice").nth(3).click()
+    page.locator("#load-tutorial").click()
+    expect(page.locator("#wt-fasta")).not_to_have_value("")
+    page.locator("#novice-next").click()
+    page.locator("#analysis-preset").select_option("researcher_exploration")
+    page.locator("#mutation-strategy").select_option("random")
+    page.locator("#mutation-region").select_option("cdr3")
+    page.locator("#mature-compare-engines").check()
+    page.locator("#novice-msa").select_option("cache")
+    for engine in ("boltz2", "colabfold"):
+        page.locator(f'[data-novice-engine][value="{engine}"]').uncheck()
+    page.locator("#novice-next").click()
+    with page.expect_response("**/api/inputs") as prepared:
+        page.locator("#review-input").click()
+    response = prepared.value
+    assert response.ok, response.text()
+    cfg = response.json()["config"]
+    assert cfg["screen"]["comparison"]["enabled"]
+    assert set(cfg["screen"]["comparison"]["engines"]) == {"chai1", "opendde"}
+    assert cfg["screen"]["colabfold"]["msa_source"] == "cache"
+    assert cfg["screen"]["allow_public_msa_server"] is False
+    assert cfg["mature"]["library"]["mutation_region"] == "cdr3"
+    assert page.evaluate("api('/api/jobs')")["jobs"] == []

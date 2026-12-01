@@ -2,7 +2,7 @@
 
 **English** · [한국어](README.ko.md)
 
-**[Current source](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · Compute package `0.4.8rc13`
+**[Current source](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · Compute package `0.4.8rc14`
 
 Predict protein complexes, design nanobodies, and compare existing candidates or variants. Explore the models in 3D and share an interactive report.
 
@@ -297,6 +297,8 @@ Enter a structure by **file upload** or **PDB ID**, and use **Change input metho
 For structure files, check chains, residue numbering, and missing residues. Public MSA sends sequences to an external server. Choose an MSA method that follows your institution's policy for research sequences.
 
 **Framework sequence locked** in the existing nanobody mutation workflow means the input WT framework is kept unchanged. The pipeline checks fixed positions before screening and stops on a mismatch. This does not lock the final 3D coordinates.
+
+In **Variant evaluation → Researcher exploration**, leave **Select a predictor combination** off for a single predictor, or turn it on and select the predictors to compare. Comparison predicts the same CDR-derived sequences independently on each selected engine; it does not gate one engine on another. It requires exact-sequence MSA inputs from the local cache or a configured local search. A public MSA server is opt-in.
 
 ### Example: evaluate 100 CDR3 variants
 

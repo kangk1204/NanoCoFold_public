@@ -442,20 +442,31 @@ class Agent:
         if 'comparison_engines' in p and not comparison:
             raise ValueError('comparison_engines는 독립 엔진 비교에서만 지정하세요.')
         engine=p.get('engine','boltz2')
-        if engine not in ('boltz2','chai1'):raise ValueError('엔진 오류')
+        direct_extended=workflow=='direct' and mode in ('screen','mature') and engine in ('opendde','colabfold')
+        if engine not in ('boltz2','chai1') and not direct_extended:raise ValueError('엔진 오류')
         if cascade and engine!='boltz2':raise ValueError('ColabFold workflow의 최종 엔진은 Boltz-2입니다.')
         if comparison and engine!='boltz2':raise ValueError('비교 실행의 표적 구조 준비 엔진은 Boltz-2입니다.')
         from ..complex import validate_settings
         seed=p.get('seed',42)
         if type(seed) is not int or not 0<=seed<2**31:raise ValueError('seed는 0–2147483647 정수입니다.')
-        common=validate_settings({**{k:p[k] for k in ('engine','recycles','diffusion_steps','models_per_seed','msa','restraints') if k in p},'seeds':[seed]})
+        common_request={k:p[k] for k in ('recycles','diffusion_steps','models_per_seed','msa','restraints') if k in p}
+        common=validate_settings({**common_request,'engine':'boltz2' if engine=='colabfold' else engine,'seeds':[seed]})
+        if direct_extended and common['models_per_seed'] != 1:
+            raise ValueError('이 단독 평가 경로에서는 seed당 모델 1개를 지원합니다.')
+        provider='boltz2' if direct_extended else engine
         count=p.get('count',1000 if design_cascade else 4)
         maximum=10000 if cascade else 2000
         if type(count) is not int or not 1<=count<=maximum:raise ValueError(f'후보 수는 1–{maximum}입니다.')
         cfg={'run':{'mode':mode,'seed':seed},'screen':{'engine':engine,'boltz2_rescore_top':0,'restraint':{'enabled':False},'num_trunk_recycles':common['recycles'],'num_diffn_timesteps':common['diffusion_steps'],'num_diffn_samples':1},
              'score':{'boltz2_recycling_steps':common['recycles'],'boltz2_sampling_steps':common['diffusion_steps'],'boltz2_extra_args':['--no_kernels','--num_workers','0']},
-             'structure':{'provider':engine,'msa':{'backend':'empty'},'boltz2':{'recycling_steps':common['recycles'],'diffusion_samples':1,'sampling_steps':common['diffusion_steps'],'extra_args':['--no_kernels','--num_workers','0']},'chai1':{'num_trunk_recycles':common['recycles'],'num_diffn_timesteps':common['diffusion_steps']}},
+             'structure':{'provider':provider,'msa':{'backend':'empty'},'boltz2':{'recycling_steps':common['recycles'],'diffusion_samples':1,'sampling_steps':common['diffusion_steps'],'extra_args':['--no_kernels','--num_workers','0']},'chai1':{'num_trunk_recycles':common['recycles'],'num_diffn_timesteps':common['diffusion_steps']}},
              'rank':{'require_hotspot':False,'final_n':count},'design':{'num_designs':count,'filters':{'enabled':False,'top_n_to_score':count}}}
+        if direct_extended and engine=='opendde':
+            cfg['screen']['opendde']={'enabled':True,'cycles':common['recycles'],'steps':common['diffusion_steps'],'samples':1}
+        if direct_extended and engine=='colabfold':
+            if p.get('msa_source','cache') != 'cache':
+                raise ValueError('단독 ColabFold에는 검토된 로컬 MSA cache를 사용하세요.')
+            cfg['screen']['colabfold']={'msa_mode':'precomputed','msa_source':'cache','num_recycles':common['recycles']}
         if mode=='design':
             # A restored draft may retain inputs from another mode. New VHH
             # design must not attach an unrelated library or WT to its receipt.

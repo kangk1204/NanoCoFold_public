@@ -643,6 +643,9 @@ function inputBudgetSeconds() {
     throw fieldError('시간 한도는 1–10080분의 정수로 입력하거나 비워 두세요.', 'budget');
   return minutes * 60;
 }
+function offersMatureEngineComparison() {
+  return $("mode").value === "mature" && $("analysis-preset").value === "researcher_exploration";
+}
 function inputSettings(forPlan = false) {
   if (!forPlan && state.msaConsentSaving) throw Error("MSA 전송 동의를 저장하고 있습니다. 잠시 기다려 주세요.");
   let advanced;
@@ -658,12 +661,17 @@ function inputSettings(forPlan = false) {
     : state.presets[$("analysis-preset").value] || {}, advanced);
   if (forPlan) cfg = merge(state.planningDefaults || {}, cfg);
   const simulated = $("mock").checked && $("mode").value !== "complex";
-  if ($("analysis-preset").value === "small-four-v1") {
-    cfg.screen.colabfold.msa_source = $("novice-msa").value;
-    cfg.screen.allow_public_msa_server = $("novice-consent").checked;
-    cfg.screen.comparison.engines = [...document.querySelectorAll('[data-novice-engine]:checked')].map(i => i.value);
-    if (!cfg.screen.comparison.engines.length) throw fieldError("평가 엔진을 하나 이상 선택하세요.", "analysis-preset");
-
+  const small = $("analysis-preset").value === "small-four-v1";
+  const matureComparison = offersMatureEngineComparison() && $("mature-compare-engines")?.checked;
+  if (small || matureComparison) {
+    const engines = [...document.querySelectorAll('[data-novice-engine]:checked')].map(i => i.value);
+    if (!engines.length) throw fieldError("평가 엔진을 하나 이상 선택하세요.", matureComparison ? "mature-compare-engines" : "analysis-preset");
+    cfg = merge(cfg, {screen: {
+      colabfold: {msa_source: $("novice-msa").value},
+      comparison: {enabled: true, engines},
+      allow_public_msa_server: $("novice-msa").value === "public_api" && $("novice-consent").checked,
+    }});
+    if (matureComparison) cfg = merge(cfg, {screen: {cascade: {enabled: false}, boltz2_rescore_top: 0, restraint: {enabled: false}}});
   }
   if (simulated) {
     // CPU demonstrations create synthetic data and never acquire an MSA.
@@ -4255,6 +4263,17 @@ async function initNoviceFlow() {
   const advanced = el("details"); advanced.id="novice-advanced";advanced.append(el("summary",I18N.term("고급 설정 · 후보 수·Seed·기존 설정 가져오기")));
   while (intro.nextSibling) advanced.append(intro.nextSibling);settingsCard.append(advanced);
   settingsCard.insertBefore($('mature-library-settings'), advanced);
+  const compare = el("input"); compare.type = "checkbox"; compare.id = "mature-compare-engines";
+  const compareLabel = el("label", null, "check");
+  compareLabel.append(compare, el("span", I18N.term("평가 엔진 조합 선택 · 동일 후보를 엔진별로 평가")));
+  compare.addEventListener("change", () => {
+    if (compare.checked) {
+      $("novice-msa").value = "cache";
+      if (!document.querySelector('[data-novice-engine]:checked'))
+        for (const engine of document.querySelectorAll('[data-novice-engine]')) engine.checked = true;
+    }
+    invalidateInput(); render();
+  });
   const controls=el("fieldset");controls.append(el("legend",I18N.term("평가 엔진 · 동일 입력의 독립 결과")));
   for (const engine of state.starter.engines) {const label=el("label", null,"check"), box=el("input");box.type="checkbox";box.checked=true;box.value=engine;box.dataset.noviceEngine="";label.append(box,document.createTextNode(({colabfold:"ColabFold",boltz2:"Boltz-2",chai1:"Chai-1",opendde:"OpenDDE Preview"})[engine]||engine));controls.append(label);}
   const msa=el("select");msa.id="novice-msa"; for(const [v,label] of [["public_api","공용 MSA 서버 · 정확한 서열 전송 동의 필요"],["cache","검증된 MSA 캐시 재사용"],["local_mmseqs2","등록된 로컬 MSA 검색"]]) {const o=el("option",I18N.term(label));o.value=v;msa.append(o);}
@@ -4264,7 +4283,7 @@ async function initNoviceFlow() {
   settingsCard.insertBefore(msaNote,advanced);
   const consent=el("input");consent.id="novice-consent";consent.type="checkbox";const cl=el("label",null,"check");cl.append(consent,el("span", I18N.term("API MSA 서열 전송에 동의하고 설정을 저장합니다.")));settingsCard.insertBefore(cl,advanced);consent.checked=state.publicMsaConsent===true;consent.addEventListener("change",event=>saveMsaConsent(event.target.checked));
   const demoMsaNote=el("p",I18N.term("CPU 합성 데모는 MSA를 준비하거나 외부 서버로 서열을 전송하지 않습니다."),"muted");settingsCard.insertBefore(demoMsaNote,advanced);
-  const plan=el("p","","next-step");plan.id="novice-model-plan";settingsCard.insertBefore(controls,advanced);settingsCard.insertBefore(plan,advanced);
+  const plan=el("p","","next-step");plan.id="novice-model-plan";settingsCard.insertBefore(compareLabel,advanced);settingsCard.insertBefore(controls,advanced);settingsCard.insertBefore(plan,advanced);
   settingsCard.insertBefore(el("p",I18N.term("평가 엔진은 같은 후보 서열의 구조를 각각 예측합니다. 새 서열은 변이 생성·신규 설계 단계에서 만듭니다. 엔진별 구조·지표·선별 순위는 달라질 수 있습니다."),"muted"),advanced);
   const reuseChoice=$("force-rerun").closest("label");
   settingsCard.insertBefore(reuseChoice,advanced);
@@ -4335,7 +4354,9 @@ async function initNoviceFlow() {
     [...rail.children].forEach((n,i)=>n.setAttribute("aria-current",i===step?"step":"false"));
     const isComplex=$("mode").value==="complex";
     complex.hidden=!isComplex||$("input-kind").value!=="fasta";$("fasta-fields").hidden=isComplex||$("input-kind").value!=="fasta";
-    controls.hidden=$("analysis-preset").value!=="small-four-v1";$("mock").disabled=isComplex;demoControls.hidden=false;
+    compareLabel.hidden = !offersMatureEngineComparison();
+    controls.hidden = $("analysis-preset").value !== "small-four-v1" && (compareLabel.hidden || !compare.checked);
+    $("mock").disabled=isComplex;demoControls.hidden=false;
     if ($("complex-mode-note")) $("complex-mode-note").hidden=!isComplex;
     $("region-fields").hidden=isComplex;
     if ($("mature-library-settings")) $("mature-library-settings").hidden=$("mode").value!=="mature";

@@ -3,6 +3,12 @@
 README 기본판은 영어입니다. 웹은 첫 방문 시 브라우저의 한국어·영어 설정을 따르며, 저장된 선택과 URL의 언어 지정이 우선합니다. README 상단에서 한국어판으로 이동할 수 있고, 플랫폼 및 새 오프라인 보고서는 English/한국어를 즉시 전환하고 선택을 저장합니다. 입력·후보 ID·서열·수치·원본 로그·설정은 번역하거나 변경하지 않습니다. 언어 전환 시 사본 수 입력·체인 체크박스·선택한 모델과 PAE를 유지합니다. (2026-10-15)
 
 
+## 0.4.8rc14 candidate — 2026-12-01
+
+Variant evaluation checks the input framework before screening CDR-derived sequences. Researcher exploration offers single-predictor runs and independently selected Chai-1, Boltz-2, OpenDDE and ColabFold comparisons. Existing releases, analysis results and scoring criteria are unchanged.
+
+기존 나노바디 변이 평가에서 CDR 치환 후보를 예측하기 전에 입력 백본 서열이 그대로인지 검증합니다. 연구자 탐색에서 단일 엔진을 실행하거나 Chai-1·Boltz-2·OpenDDE·ColabFold 조합을 골라 같은 후보를 독립 평가할 수 있습니다. 기존 릴리스, 분석 결과, 점수 기준은 유지합니다.
+
 ## 0.4.8rc13 source update — 2026-11-18
 
 First visits follow the browser’s Korean or English preference. Input guidance matches each analysis mode, and environment checks give the installer command. Unrequested hotspot checks display “Not applicable”; original thresholds and decisions remain available. Initialization reports the files it creates, and report warnings are translated.
