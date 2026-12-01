@@ -296,6 +296,8 @@ Enter a structure by **file upload** or **PDB ID**, and use **Change input metho
 
 For structure files, check chains, residue numbering, and missing residues. Public MSA sends sequences to an external server. Choose an MSA method that follows your institution's policy for research sequences.
 
+**Framework sequence locked** in the existing nanobody mutation workflow means the input WT framework is kept unchanged. The pipeline checks fixed positions before screening and stops on a mismatch. This does not lock the final 3D coordinates.
+
 ### Example: evaluate 100 CDR3 variants
 
 1. Choose **Evaluate nanobody variants**. Enter the target and the full parent nanobody (WT) sequence, then click **Review input & continue**.

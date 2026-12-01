@@ -498,6 +498,31 @@ def validate_msa_mutation_limit(cfg: dict) -> None:
             )
 
 
+def _check_framework_sequence(frame, wt_sequence, cdr_ranges, cfg):
+    """Fail closed before passing a generated substitution library to screening."""
+    strategy = cfg_get(cfg, "mature.library.strategy", "dms")
+    region, bounds = validate_mutation_scope(
+        cfg_get(cfg, "mature.library.mutation_region", "all_cdr"),
+        cfg_get(cfg, "mature.library.mutation_ranges", []),
+    ) if strategy == "random" else ("all_cdr", [])
+    selected = bounds if region == "custom" else [
+        limits for name, limits in cdr_ranges.items() if region != "cdr3" or name == "CDR3"
+    ]
+    variable = {p for start, end in selected for p in range(start - 1, end)}
+    if cfg_get(cfg, "mature.exclude.wt_cys", True):
+        variable -= {p for p, aa in enumerate(wt_sequence) if aa == "C"}
+    fixed = tuple(p for p in range(len(wt_sequence)) if p not in variable)
+    for identifier, sequence in frame[["variant_id", "sequence"]].itertuples(index=False, name=None):
+        if (not isinstance(sequence, str) or len(sequence) != len(wt_sequence)
+                or any(sequence[p] != wt_sequence[p] for p in fixed)
+                or (identifier == "WT" and sequence != wt_sequence)):
+            raise ValueError(f"Invalid fixed framework sequence in candidate {identifier}.")
+    frame.attrs["framework_sequence_check"] = {
+        "checked": int(len(frame)), "fixed_positions": len(fixed),
+    }
+    return frame
+
+
 def generate_library(wt_sequence: str, cdr_ranges: dict, cfg: dict) -> pd.DataFrame:
     """Dispatch without changing the established DMS strategy or file columns."""
     validate_msa_mutation_limit(cfg)
@@ -516,18 +541,19 @@ def generate_library(wt_sequence: str, cdr_ranges: dict, cfg: dict) -> pd.DataFr
             frame.attrs["library_generation"] = {"strategy": "dms_bounded_sample", "maximum_variants": limit,
                 "available_dms_variants": total, "prepared_variants": len(variants), "includes_wt": True,
                 "selection_seed": cfg_seed(cfg, "run.seed"), "sampling": "without replacement"}
-        return frame
+        return _check_framework_sequence(frame, wt_sequence, cdr_ranges, cfg)
     if strategy != "random":
         raise ValueError("mature.library.strategy는 dms/random 중 하나여야 합니다.")
     if cfg_get(cfg, "mature.prefilter.mode", "esm2") != "none":
         raise ValueError("다중 변이 random 라이브러리는 mature.prefilter.mode=none이 필요합니다.")
-    return generate_random_library(wt_sequence, cdr_ranges,
+    frame = generate_random_library(wt_sequence, cdr_ranges,
         size=cfg_get(cfg, "mature.library.size", 10000),
         min_mutations=cfg_get(cfg, "mature.library.min_mutations", 1),
         max_mutations=cfg_get(cfg, "mature.library.max_mutations", 5),
         mutation_region=cfg_get(cfg, "mature.library.mutation_region", "all_cdr"),
         mutation_ranges=cfg_get(cfg, "mature.library.mutation_ranges", []),
         seed=cfg_seed(cfg, "mature.library.seed"), **options)
+    return _check_framework_sequence(frame, wt_sequence, cdr_ranges, cfg)
 
 
 def run_prefilter(
@@ -561,6 +587,8 @@ def run_prefilter(
     info: dict = {"mode": mode, "warnings": []}
     if library.attrs.get("library_generation"):
         info["library_generation"] = library.attrs["library_generation"]
+    if "framework_sequence_check" in library.attrs:
+        info["framework_sequence_check"] = library.attrs["framework_sequence_check"]
     if mode == "esm2" and (cfg_get(cfg, "mature.library.strategy", "dms") == "random"
                           or "mutation_count" in library and library["mutation_count"].gt(1).any()):
         raise ValueError("ESM 단일 변이 ΔLLR 프리필터는 다중 변이 라이브러리에 사용할 수 없습니다. mature.prefilter.mode=none을 설정하세요.")
