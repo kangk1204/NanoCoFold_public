@@ -245,3 +245,63 @@ def test_researcher_fixed_framework_review_can_select_engine_subset(supplied_ser
     assert cfg["screen"]["allow_public_msa_server"] is False
     assert cfg["mature"]["library"]["mutation_region"] == "cdr3"
     assert page.evaluate("api('/api/jobs')")["jobs"] == []
+
+
+@browser_check
+def test_fixed_framework_review_accepts_all_direct_and_combined_engine_choices(supplied_server, page):
+    from itertools import combinations
+    from playwright.sync_api import expect
+
+    engines_supported = ("chai1", "boltz2", "opendde", "colabfold")
+    _, base = supplied_server
+    page.goto(base + "?lang=ko")
+    expect(page.locator("body")).to_have_attribute("data-startup", "ready")
+    page.locator(".novice-purpose-choice").nth(3).click()
+    page.locator("#load-tutorial").click()
+    expect(page.locator("#wt-fasta")).not_to_have_value("")
+    page.locator("#novice-next").click()
+    page.locator("#analysis-preset").select_option("researcher_exploration")
+    page.locator("#mutation-strategy").select_option("random")
+    page.locator("#mutation-count").fill("2")
+    page.locator("#mutation-max").fill("1")
+    page.locator("#mutation-region").select_option("cdr3")
+
+    def review(engines, comparison):
+        page.locator("#novice-next").click()
+        expect(page.locator(".novice-heading")).to_contain_text("4/4")
+        with page.expect_response("**/api/inputs") as saved:
+            page.locator("#review-input").click()
+        response = saved.value
+        assert response.ok, (engines, response.text())
+        cfg = response.json()["config"]
+        assert cfg["screen"]["comparison"]["enabled"] == comparison
+        applied = cfg["screen"]["comparison"]["engines"] if comparison else [cfg["screen"]["engine"]]
+        assert set(applied) == set(engines)
+        assert cfg["mature"]["library"]["mutation_region"] == "cdr3"
+        assert cfg["mature"]["library"]["size"] == 3
+        assert not cfg["screen"]["allow_public_msa_server"]
+        page.locator("#novice-previous").click()
+        expect(page.locator(".novice-heading")).to_contain_text("3/4")
+
+    page.locator("#novice-advanced > summary").click()
+    for engine in engines_supported:
+        page.locator("#screen-engine").select_option(engine)
+        review((engine,), False)
+
+    page.locator("#mature-compare-engines").check()
+    expect(page.locator("#novice-msa")).to_have_value("cache")
+    for count in range(2, 5):
+        for engines in combinations(engines_supported, count):
+            for engine in engines_supported:
+                page.locator(f'[data-novice-engine][value="{engine}"]').set_checked(engine in engines)
+            review(engines, True)
+
+    for engine in engines_supported:
+        page.locator(f'[data-novice-engine][value="{engine}"]').uncheck()
+    page.locator("#novice-next").click()
+    expect(page.locator(".novice-heading")).to_contain_text("3/4")
+    assert page.locator("#novice-blocker").inner_text().strip()
+    page.locator("#mature-compare-engines").uncheck()
+    page.locator("#screen-engine").select_option("chai1")
+    review(("chai1",), False)
+    assert page.evaluate("api('/api/jobs')")["jobs"] == []
