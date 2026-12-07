@@ -421,6 +421,8 @@ const NCF_TRANSLATIONS = Object.freeze({
   "고유 변이 수는 CDR 구간 확인 후 계산합니다. 가능한 수보다 많이 요청하면 생성 전에 중단하고 조정할 수를 안내합니다.": "The unique variant count is calculated after the CDR regions are confirmed. If the request exceeds the available count, generation stops and shows how to adjust it.",
   "변경 가능한 CDR 위치는 {0}개입니다. 최소·최대 치환 잔기 수를 {1}개 이하로 조정하세요.": "There are {0} mutable CDR positions. Adjust both the minimum and maximum substitution counts to {1} or fewer.",
   "백본 서열 고정": "Framework sequence locked",
+  "mature.wt_sequence와 mature.wt_fasta의 WT 서열이 다릅니다. 사용할 원본 하나를 지정하세요.": "The WT sequence in mature.wt_sequence differs from mature.wt_fasta. Choose one parent sequence.",
+  "후보 목록에는 WT 대조군이 한 개 있어야 하며, 각 후보 ID는 고유해야 합니다.": "The candidate list must contain one WT control and a unique ID for each candidate.",
   "단독 ColabFold에는 검토된 로컬 MSA cache를 사용하세요.": "Use a reviewed local MSA cache to run ColabFold on its own.",
   "이 단독 평가 경로에서는 seed당 모델 1개를 지원합니다.": "This single-predictor workflow supports one model per seed.",
   "평가 엔진 조합 선택 · 동일 후보를 엔진별로 평가": "Select a predictor combination · Evaluate the same candidates with each engine",

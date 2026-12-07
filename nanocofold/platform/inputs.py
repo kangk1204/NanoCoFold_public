@@ -318,7 +318,8 @@ class InputManager:
         from ..score_complex import iptm_availability_warnings
         from ..utils.seq import nucleotide_ambiguity_hint, read_fasta
         advisories = iptm_availability_warnings(cfg)
-        from ..mature import preview_random_library
+        from ..mature import preview_random_library, resolve_wt_sequence
+        parent = resolve_wt_sequence(cfg) if cfg["run"]["mode"] == "mature" else ""
         capacity = preview_random_library(cfg, folder / "mutation_capacity")
         if capacity is not None:
             review["mutation_capacity"] = capacity
@@ -340,7 +341,7 @@ class InputManager:
             hints = [nucleotide_ambiguity_hint(seq) for seq in library.values()]
             if any(hints):
                 advisories.append("VHH 라이브러리: " + next(hint for hint in hints if hint))
-        hint = nucleotide_ambiguity_hint(cfg.get("mature", {}).get("wt_sequence") or "")
+        hint = nucleotide_ambiguity_hint(parent)
         if hint:
             advisories.append("WT VHH: " + hint)
         if cfg.get("run", {}).get("mode") == "complex":

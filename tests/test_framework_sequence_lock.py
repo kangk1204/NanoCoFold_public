@@ -89,3 +89,94 @@ def test_mock_mature_dispatch_keeps_identical_fixed_framework_for_every_engine(t
         assert len(table) == len(set(table.values())) == 3
         assert table["WT"] == VHH
         assert table == dispatched[engines[0]]
+
+
+def test_parent_sources_must_agree_after_normalization(tmp_path):
+    fasta = tmp_path / "parent.fa"
+    fasta.write_text(">parent\n" + WT + "\n")
+    settings = {"wt_fasta": str(fasta)}
+    cfg = {"mature": settings}
+    for inline in ("", "   ", WT.lower(), WT[:10] + "\n" + WT[10:]):
+        settings["wt_sequence"] = inline
+        assert mature.resolve_wt_sequence(cfg) == WT
+    settings["wt_sequence"] = "V" + WT[1:]
+    with pytest.raises(ValueError, match="mature.wt_fasta"):
+        mature.resolve_wt_sequence(cfg)
+
+
+def test_conflicting_parent_is_rejected_before_cli_creates_a_run(tmp_path, capsys):
+    import yaml
+    from audit121_fixtures import small_config, VHH
+    from nanocofold import cli
+
+    cfg = small_config("mature")
+    fasta = tmp_path / "parent.fa"
+    fasta.write_text(">replacement\n" + "A" + VHH[1:] + "\n")
+    cfg["mature"]["wt_fasta"] = str(fasta)
+    config = tmp_path / "input.yaml"
+    config.write_text(yaml.safe_dump(cfg))
+    run = tmp_path / "conflicting-parent"
+    assert cli.main(["run", "--config", str(config), "--run-dir", str(run)]) == 1
+    assert "mature.wt_fasta" in capsys.readouterr().err
+    assert not (run / "run_state.json").exists()
+
+
+@pytest.mark.parametrize("ids", [[], ["variant"], ["WT", "WT"], ["WT", "same", "same"]])
+def test_generated_library_requires_one_parent_and_unique_ids(monkeypatch, ids):
+    frame = pd.DataFrame({"variant_id": ids, "sequence": [WT] * len(ids)})
+    monkeypatch.setattr(mature, "generate_dms_library", lambda *args, **kwargs: frame)
+    with pytest.raises(ValueError, match="WT"):
+        mature.generate_library(WT, CDRS, {})
+
+
+def test_invalid_residue_in_variable_position_is_rejected(monkeypatch):
+    frame = pd.DataFrame({"variant_id": ["WT", "bad"], "sequence": [WT, WT[:3] + "X" + WT[4:]]})
+    monkeypatch.setattr(mature, "generate_dms_library", lambda *args, **kwargs: frame)
+    with pytest.raises(ValueError, match="bad"):
+        mature.generate_library(WT, CDRS, {})
+
+
+def test_library_check_uses_annotated_cdr_even_with_custom_ranges():
+    frame = pd.DataFrame({"variant_id": ["WT", "variant"], "sequence": [WT, "V" + WT[1:]]})
+    config = {"mature": {"library": {"strategy": "random", "mutation_region": "custom",
+                                     "mutation_ranges": [[1, 3]]}}}
+    with pytest.raises(ValueError, match="CDR 밖"):
+        mature._check_framework_sequence(frame, WT, CDRS, config)
+
+
+def test_explicit_wt_fasta_replaces_old_inline_parent(tmp_path):
+    import yaml
+    from audit121_fixtures import small_config, VHH
+    from nanocofold import cli
+
+    cfg = small_config("mature")
+    cfg["mature"]["library"] = {"strategy": "dms", "max_variants": 1}
+    config = tmp_path / "input.yaml"
+    config.write_text(yaml.safe_dump(cfg))
+    replacement = "A" + VHH[1:]
+    fasta = tmp_path / "replacement.fa"
+    fasta.write_text(">replacement\n" + replacement + "\n")
+    run = tmp_path / "replacement-run"
+    assert cli.main(["run", "--config", str(config), "--run-dir", str(run),
+                     "--wt-fasta", str(fasta)]) == 0
+    frame = pd.read_csv(run / "02_mature" / "prefiltered_candidates.csv")
+    assert frame.loc[frame.variant_id == "WT", "sequence"].tolist() == [replacement]
+
+
+def test_review_uses_uploaded_parent_and_rejects_ambiguous_config(tmp_path):
+    from nanocofold.platform.inputs import InputManager
+
+    fasta = tmp_path / "parent.fa"
+    fasta.write_text(">file\n" + WT + "\n")
+    replacement = "V" + WT[1:]
+    manager = InputManager(tmp_path)
+    payload = {"mode": "mature", "content": ">target\nACDEFGHIKLMNPQRSTVWY", "mock": True,
+               "config": {"mature": {"wt_fasta": str(fasta), "wt_sequence": replacement}}}
+    try:
+        with pytest.raises(ValueError, match="mature.wt_fasta"):
+            manager.fasta(payload)
+        result = manager.fasta({**payload, "wt_fasta": ">uploaded\n" + WT})
+        assert result["config"]["mature"]["wt_sequence"] == WT
+        assert result["config"]["mature"]["wt_fasta"] is None
+    finally:
+        manager.close()

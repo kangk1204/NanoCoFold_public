@@ -379,6 +379,8 @@ def _preflight_input_files(cfg: dict, args, *, required=False) -> None:
                     _sequence_input_hint(args, setting + "/" + identifier, sequence)
     if mode == "mature" and cfg_get(cfg, "mature.wt_sequence"):
         _sequence_input_hint(args, "mature.wt_sequence", cfg_get(cfg, "mature.wt_sequence"))
+        if not required and cfg_get(cfg, "mature.wt_fasta"):
+            mature.resolve_wt_sequence(cfg)
     if required and getattr(args, "command", None) != "prepare":
         if mode == "screen" and not cfg_get(cfg, "screen.vhh_fasta") and not _is_mock(cfg):
             raise FileNotFoundError("screen 모드에는 --vhh-fasta (후보 나노바디 FASTA)가 필요합니다.")

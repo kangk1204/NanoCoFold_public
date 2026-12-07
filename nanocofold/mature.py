@@ -17,9 +17,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent / "scripts"
 
 
 def resolve_wt_sequence(cfg: dict) -> str:
-    sequence = cfg_get(cfg, "mature.wt_sequence") or ""
-    if sequence:
-        return seq_utils.clean_sequence(sequence)
+    sequence = seq_utils.clean_sequence(cfg_get(cfg, "mature.wt_sequence") or "")
     fasta = resolve_path(cfg, cfg_get(cfg, "mature.wt_fasta"))
     if fasta:
         if not fasta.is_file():
@@ -27,8 +25,12 @@ def resolve_wt_sequence(cfg: dict) -> str:
         records = seq_utils.read_fasta(fasta, candidate_ids=False)
         if len(records) != 1:
             raise ValueError("WT FASTA에는 서열을 1개만 넣으세요.")
-        if records:
-            return seq_utils.clean_sequence(next(iter(records.values())))
+        from_file = seq_utils.clean_sequence(next(iter(records.values())))
+        if sequence and sequence != from_file:
+            raise ValueError("mature.wt_sequence와 mature.wt_fasta의 WT 서열이 다릅니다. 사용할 원본 하나를 지정하세요.")
+        return from_file
+    if sequence:
+        return sequence
     raise ValueError("mature.wt_sequence 또는 mature.wt_fasta 로 야생형 VHH 서열을 지정하세요.")
 
 
@@ -505,15 +507,27 @@ def _check_framework_sequence(frame, wt_sequence, cdr_ranges, cfg):
         cfg_get(cfg, "mature.library.mutation_region", "all_cdr"),
         cfg_get(cfg, "mature.library.mutation_ranges", []),
     ) if strategy == "random" else ("all_cdr", [])
-    selected = bounds if region == "custom" else [
+    selected = [
         limits for name, limits in cdr_ranges.items() if region != "cdr3" or name == "CDR3"
     ]
     variable = {p for start, end in selected for p in range(start - 1, end)}
+    if region == "custom":
+        if any(end > len(wt_sequence) for _, end in bounds):
+            raise ValueError("지정 치환 구간이 WT 서열 길이를 벗어났습니다. 입력 서열의 첫 잔기를 1로 세세요.")
+        requested = {p for start, end in bounds for p in range(start - 1, end)}
+        if not requested.issubset(variable):
+            raise ValueError("지정 치환 구간에 CDR 밖의 잔기가 있습니다. 확인된 CDR 안의 번호만 지정하세요.")
+        variable = requested
     if cfg_get(cfg, "mature.exclude.wt_cys", True):
         variable -= {p for p, aa in enumerate(wt_sequence) if aa == "C"}
     fixed = tuple(p for p in range(len(wt_sequence)) if p not in variable)
+    identifiers = frame["variant_id"]
+    if identifiers.eq("WT").sum() != 1 or not identifiers.is_unique or identifiers.isna().any():
+        raise ValueError("후보 목록에는 WT 대조군이 한 개 있어야 하며, 각 후보 ID는 고유해야 합니다.")
+    allowed = frozenset(AMINO_ACIDS)
     for identifier, sequence in frame[["variant_id", "sequence"]].itertuples(index=False, name=None):
         if (not isinstance(sequence, str) or len(sequence) != len(wt_sequence)
+                or not allowed.issuperset(sequence)
                 or any(sequence[p] != wt_sequence[p] for p in fixed)
                 or (identifier == "WT" and sequence != wt_sequence)):
             raise ValueError(f"Invalid fixed framework sequence in candidate {identifier}.")

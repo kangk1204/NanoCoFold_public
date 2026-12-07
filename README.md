@@ -298,6 +298,8 @@ For structure files, check chains, residue numbering, and missing residues. Publ
 
 **Framework sequence locked** in the existing nanobody mutation workflow means the input WT framework is kept unchanged. The pipeline checks fixed positions before screening and stops on a mismatch. This does not lock the final 3D coordinates.
 
+To replace the parent VHH from the command line, use `--wt-fasta new-parent.fasta`. If a configuration file specifies both a WT sequence and a FASTA path, their sequences must match.
+
 In **Variant evaluation → Researcher exploration**, leave **Select a predictor combination** off for a single predictor, or turn it on and select the predictors to compare. Comparison predicts the same CDR-derived sequences independently on each selected engine; it does not gate one engine on another. It requires exact-sequence MSA inputs from the local cache or a configured local search. A public MSA server is opt-in.
 
 ### Example: evaluate 100 CDR3 variants
