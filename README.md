@@ -2,11 +2,13 @@
 
 **English** · [한국어](README.ko.md)
 
-**[Current source](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · Compute package `0.4.8rc14`
+**[Current source](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · Compute package `0.4.8rc15`
 
 Predict protein complexes, design nanobodies, and compare existing candidates or variants. Explore the models in 3D and share an interactive report.
 
 **Installing for the first time?** Follow [1. Prepare and install](#1-prepare-and-install). **Already installed?** Follow the [update guide](docs/UPDATE.en.md) in the original installation folder. **Joining a shared lab server?** Use the account your administrator provides and [connect from your desk](docs/shared-lab.en.md#at-each-desk).
+
+**In this update**　After submission, the job list shows the job name and whether it is new, already in the queue, or linked to a saved result. Environment checks show GPU wait and check time separately.
 
 **Explore an example** · Extract the [report ZIP](https://github.com/kangk1204/NanoCoFold_public/releases/download/v0.4.8-install.13/NanoCoFold-EGFR-10-interactive-report.zip) and open `report.html` in your browser. Click a VHH residue to zoom in on it in 3D.
 

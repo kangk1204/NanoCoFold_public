@@ -805,7 +805,24 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
             value = {key: item for key, item in value.items() if key in keys}
             if record.get("diagnostics"):
                 value["diagnostics"] = {"ok": record["diagnostics"].get("ok")}
+        if record.get("environment_only"):
+            from .environment import check_timing
+            value["timing"] = check_timing(record)
         return present_metadata(value)
+
+    def submission_receipt(record, submission):
+        from .jobs import submission_key
+        outcome = ("existing_job" if submission and record["id"] != submission_key(submission)
+                   else "saved_result" if record.get("reused_result_id") else "new_job")
+        return {**present_job(record), "submission_outcome": outcome}
+
+    @app.get("/api/submissions/{submission}")
+    def submission_get(submission: str, request: Request):
+        from .jobs import submission_key
+        linked = manager.store.submitted(submission_key(submission))
+        if not linked or (linked[1].get("researcher") or None) != request.state.researcher:
+            return {"job": None}
+        return {"job": submission_receipt(linked[1], submission)}
 
     @app.get("/api/jobs")
     def job_list(request: Request, limit: int = 100, before: float | None = None, before_id: str | None = None, active: bool = False):
@@ -834,7 +851,7 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
                     config["run"]["mock"] = payload["mock"]
                 require_current_msa_consent(request, config)
                 return manager.create(payload)
-        return present_job(await asyncio.to_thread(create_checked))
+        return submission_receipt(await asyncio.to_thread(create_checked), payload.get("submission_id"))
 
     @app.get("/api/jobs/{identifier}")
     def job_get(identifier: str, request: Request):

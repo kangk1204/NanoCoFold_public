@@ -130,10 +130,10 @@ def test_original_tutorial_dms_size_warns_without_changing_generation_policy(tmp
     assert cfg["mature"]["library"]["max_variants"] is None
     assert cfg["mature"]["prefilter"] == config._deep_merge(config.load_config()["mature"]["prefilter"], raw["mature"]["prefilter"])
     manager = InputManager(tmp_path)
-    folder = manager.root / "dms-review"
-    folder.mkdir()
     try:
-        saved = manager._save(folder, raw, {"warnings": []})
+        # The shipped tutorial supplies its parent in the entry's WT FASTA field.
+        saved = manager.fasta({**entry, "mode": "mature", "config": raw})
+        folder = manager.root / saved["id"]
     finally:
         manager.close()
     assert any("strategy=dms에서는" in value for value in saved["review"]["warnings"])

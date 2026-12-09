@@ -1,6 +1,6 @@
 # Update an existing installation
 
-Update in the original installation folder to keep your workspace, prediction engines and saved results. Use the current `main` revision for the latest consent, result reuse and score-only corrections. The compute package reports **0.4.8rc13**; record the commit as well.
+Version **0.4.8rc15** keeps your jobs, results, engines and GPU settings.
 
 ## 1. Finish active jobs
 
@@ -27,18 +27,15 @@ git rev-parse HEAD
 
 Keep the tag or commit with your run notes. If Git reports an error, resolve it before continuing.
 
-**ZIP installation.** Download the [current source ZIP](https://github.com/kangk1204/NanoCoFold_public/archive/refs/heads/main.zip) and extract it into a **separate folder**. If your collaborator shared a specific revision, use **Code → Download ZIP** on that revision’s source page.
-
-In the **original installation folder**, run the commands below. Replace the first path with the newly extracted folder containing `update.sh`. Keep the source link with your run notes.
+**ZIP installation.** Download the [new ZIP](https://github.com/kangk1204/NanoCoFold_public/archive/refs/heads/main.zip) and extract it into a separate folder. Open a terminal in your original installation folder. Replace the quoted path below with the new ZIP’s `update.sh`.
 
 ```bash
-update_source="/path/to/extracted/NanoCoFold_public-main"
-rsync -a --exclude='.git/' --exclude='.nanocofold/' "$update_source/" ./
+bash "/path/to/new-ZIP/update.sh" --installed-at "$PWD"
 ```
 
-Continue once the copy succeeds. Keep the existing `.nanocofold/` and workspace. Do not add `--delete`.
+Once it reports **Update complete**, run `bash start.sh --port 18765` in the same terminal. Use the new ZIP’s updater each time. No file copying is required.
 
-## 3. Update and reopen the app
+## 3. For Git installations, update and reopen the app
 
 In the original folder, run the first command. Wait for **Update complete**, then run the second:
 
@@ -58,3 +55,5 @@ After updating, open a saved analysis in **Explore results** and select a **?** 
 Approve public MSA sequence transfer once. Approval persists across single analyses, batches and reloads. It is saved per account, or per installation without login. Revoke it in Environment & setup. Cached and local MSA searches do not send sequences externally.
 
 This update also fixes re-scoring of ColabFold and multi-engine results. To re-score an older analysis, first read [saved-analysis recovery](rescoring.en.md). Updating alone does not recalculate existing results.
+
+**Verify the update.** Check for `0.4.8rc15` and your previous jobs. New environment checks show GPU wait and check time separately. Old checks show an unrecorded GPU wait.

@@ -2,11 +2,13 @@
 
 [English](README.md) · **한국어**
 
-**[최신 소스](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · 계산 패키지 `0.4.8rc14`
+**[최신 소스](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · 계산 패키지 `0.4.8rc15`
 
 단백질 복합체를 예측하고, 새 나노바디를 설계하거나 보유한 후보와 변이를 비교합니다. 결과는 3D로 살펴보고 대화형 보고서로 공유할 수 있습니다.
 
 **처음 설치하는 컴퓨터**에서는 [1. 준비와 설치](#1-준비와-설치)부터 진행하세요. **이미 설치했다면** 처음 설치한 폴더에서 [기존 설치 업데이트](docs/UPDATE.ko.md)를 따라 하세요. **연구실 서버를 함께 쓰는 분**은 관리자가 알려준 계정으로 [내 자리에서 접속](docs/shared-lab.ko.md#사용자-pc)하세요.
+
+**이번 업데이트**　분석 실행을 누르면 새 작업이 생겼는지, 같은 작업이나 저장된 결과를 열었는지 작업 이름과 함께 표시합니다. 환경 확인에는 GPU를 기다린 시간과 실제 점검 시간이 따로 나옵니다.
 
 **예제 결과 보기** · [보고서 ZIP](https://github.com/kangk1204/NanoCoFold_public/releases/download/v0.4.8-install.13/NanoCoFold-EGFR-10-interactive-report.zip) 전체를 풀고 `report.html`을 브라우저에서 여세요. VHH 서열의 잔기를 클릭하면 3D에서 확대됩니다.
 

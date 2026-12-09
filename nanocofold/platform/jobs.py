@@ -508,6 +508,12 @@ class JobStore:
         return job
 
 
+def submission_key(submission):
+    if not isinstance(submission, str) or not re.fullmatch(r"[A-Za-z0-9_-]{12,100}", submission):
+        raise ValueError("잘못된 제출 ID입니다.")
+    return uuid.uuid5(uuid.NAMESPACE_URL, "nanocofold-sites:" + submission).hex
+
+
 class JobManager:
     def __init__(self, workspace: Path, *, interval: float = .3):
         self.workspace = Path(workspace).resolve()
@@ -556,7 +562,7 @@ class JobManager:
             raise ValueError("잘못된 제출 ID입니다.")
         import fcntl, hashlib
         digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-        identifier = uuid.uuid5(uuid.NAMESPACE_URL, "nanocofold-sites:" + submission).hex
+        identifier = submission_key(submission)
         path = self.store.root / ("submission-" + identifier + ".lock")
         with path.open("a+") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
@@ -656,6 +662,7 @@ class JobManager:
             job["researcher"] = account_name(payload["researcher"])
         if kind == "diagnostics" and payload.get("environment_only") is True:
             job["environment_only"] = True
+            job["gpu_wait_seconds"] = 0.0
             from .environment import environment_scope
             job["environment_scope"] = environment_scope(self.workspace, cfg, gpu=gpu)
         if kind == "analysis":
@@ -922,7 +929,8 @@ class JobManager:
             self.store.update(job["id"], expected_states={"queued"}, expected_history_length=len(job.get("history", [])), gpu_measurement_failed_at=None)
         if job.get("phase") != "waiting_for_gpu" or job.get("gpu_reading") != reading:
             self.store.update(job["id"], expected_states={"queued"}, expected_history_length=len(job.get("history", [])),
-                              phase="waiting_for_gpu", waiting_for="gpu", gpu_reading=reading)
+                              phase="waiting_for_gpu", waiting_for="gpu", gpu_reading=reading,
+                              **({"gpu_wait_since": now} if "gpu_wait_seconds" in job and job.get("gpu_wait_since") is None else {}))
 
     def _spawn_worker(self, job: dict) -> bool:
         import fcntl
@@ -968,6 +976,8 @@ class JobManager:
                 current.update(state="running", phase="starting", started=time.time(), finished=None, updated=time.time(),
                                waiting_for=None, gpu_reading=reading, gpu_lock={"path": str(path), "device": identity.st_dev,
                                                          "inode": identity.st_ino, "scope": "user_host"})
+                if current.get("gpu_wait_since") is not None:
+                    current["gpu_wait_seconds"] += max(0, current["started"] - current.pop("gpu_wait_since"))
                 if reading is not None:
                     # The primary shared lock uses the NVIDIA UUID, even when the user selected its index.
                     current["gpu_lock"]["path"] = str(path.parent / ("gpu-" + reading["uuid"] + ".lock"))
@@ -1160,6 +1170,10 @@ class JobManager:
             if job["kind"] in {"analysis", "diagnostics"} and job["gpu"] in (exclusive if is_shared_analysis(job) else occupied):
                 self._gpu_wait(job)
                 continue
+            if job.get("gpu_wait_since") is not None and ("setup" in cpu_kinds or job["kind"] in cpu_kinds):
+                self.store.update(job["id"], expected_states={"queued"}, expected_history_length=len(job.get("history", [])),
+                                  phase="queued", waiting_for=None, gpu_wait_since=None,
+                                  gpu_wait_seconds=job["gpu_wait_seconds"] + max(0, time.time() - job["gpu_wait_since"]))
             if job["kind"] in {"analysis", "diagnostics"} and "setup" in cpu_kinds:
                 continue
             if job["kind"] == "setup" and occupied:

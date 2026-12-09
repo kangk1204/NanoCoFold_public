@@ -344,3 +344,15 @@ def test_update_refuses_unmanaged_environment_without_installing(tmp_path):
     location.write_text(json.dumps({"workspace":str(tmp_path),"uv_path":"/missing"}))
     with pytest.raises(OSError):
         update(tmp_path,run=lambda *a,**k:pytest.fail("unmanaged install changed"))
+
+
+def test_zip_updates_existing_workspace_from_new_source_without_copy(installed_workspace, tmp_path):
+    original, workspace, protected = installed_workspace
+    new_source = tmp_path / "new ZIP"
+    new_source.mkdir()
+    calls = []
+    update(new_source, installed_at=original, run=lambda args, **kw: calls.append((args, kw)))
+    assert calls[1][0][-1] == str(new_source)
+    assert all(call[1]["cwd"] == workspace for call in calls)
+    assert not (new_source / ".nanocofold").exists()
+    assert_preserved(protected)

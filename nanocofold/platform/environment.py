@@ -248,6 +248,20 @@ def environment_scope(workspace: Path, cfg: dict, *, gpu: str | None = None) -> 
     return {"digest": hashlib.sha256(encoded.encode()).hexdigest(), "engines": engines}
 
 
+def check_timing(job, now=None):
+    import time
+    active = job.get("state") in {"queued", "running", "cancelling"}
+    end = (time.time() if now is None else now) if active else job.get("finished")
+    wait = job.get("gpu_wait_seconds")  # Older records did not measure lock contention.
+    since = job.get("gpu_wait_since")
+    if wait is not None and since is not None:
+        wait = None if end is None else wait + max(0, end - since)
+    started = job.get("started")
+    elapsed = max(0, end - started) if end is not None and started is not None else None
+    return {"gpu_wait_seconds": int(wait) if wait is not None else None,
+            "check_seconds": int(elapsed) if elapsed is not None else None}
+
+
 def readiness(workspace: Path, cfg: dict, store, *, gpu: str | None = None, researcher=None) -> dict:
     scope = environment_scope(workspace, cfg, gpu=gpu)
     for job in store.list(kind="diagnostics", limit=1000, **({"researcher":researcher} if researcher else {})):
@@ -257,6 +271,6 @@ def readiness(workspace: Path, cfg: dict, store, *, gpu: str | None = None, rese
             continue
         passed = job.get("state") == "complete" and report.get("ok") is True
         return {"ready": passed, "scope": scope, "job_id": job["id"],
-                "state": job["state"], "checked_at": job.get("finished"),
+                "state": job["state"], "phase": job.get("phase"), "timing": check_timing(job), "checked_at": job.get("finished"),
                 "diagnostics": report, "reason": "passed" if passed else "check_not_passed"}
     return {"ready": False, "scope": scope, "job_id": None, "reason": "not_checked"}

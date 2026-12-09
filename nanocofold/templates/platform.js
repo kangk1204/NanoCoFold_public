@@ -279,6 +279,7 @@ async function api(path, body, {timeoutMs = 0, readOnly = false} = {}) {
       try { data = await response.json(); } catch { data = {error: response.statusText}; }
       const error = Error(data.error || JSON.stringify(data.detail) || response.statusText);
       error.responseRejected = true;
+      error.httpStatus = response.status;
       throw error;
     }
     return await response.json();
@@ -944,15 +945,49 @@ function applyAnalysisSettings(cfg) {
 
   invalidateInput(); fields(); state.refreshNovice?.();
 }
+function showReceipt(message, input = true) {
+  for (const id of input ? ["analysis-receipt", "jobs-receipt"] : ["jobs-receipt"]) {
+    const node = $(id);
+    if (!node) continue;
+    I18N.text(node, message);
+    node.hidden = false;
+  }
+}
+function receiptMessage(job) {
+  const keys = {existing_job: "같은 조건의 기존 작업을 열었습니다 · {0} (#{1})",
+    saved_result: "저장된 결과를 연결했습니다 · {0} (#{1}) · 새 계산 없음",
+    new_job: "새 작업이 추가되었습니다 · {0} (#{1})"};
+  return I18N.format(keys[job.submission_outcome] || "접수한 작업을 찾았습니다 · {0} (#{1})",
+    [job.name || job.id, job.id.slice(0,8)]);
+}
+function rememberRequest(id) {
+  state.lastRequest = id;
+  state.requestAt = Date.now();
+  try {
+    if (id) sessionStorage.setItem(state.receiptKey,JSON.stringify({id, at:state.requestAt}));
+    else sessionStorage.removeItem(state.receiptKey);
+  } catch (_) {}
+}
+async function restoreReceipt() {
+  const id = state.lastRequest;
+  if (!id || state.analysisSubmitting || state.receiptKnown === id) return;
+  const result = await api("/api/submissions/" + encodeURIComponent(id), undefined, {timeoutMs:5000});
+  if (id !== state.lastRequest || state.analysisSubmitting) return;
+  if (result.job) {
+    showReceipt(receiptMessage(result.job),false);
+    state.receiptKnown = id;
+  } else if (Date.now() - state.requestAt > 10*60*1000) {
+    showReceipt(I18N.term("접수 기록을 찾지 못했습니다. 작업 목록을 확인하세요."),false);
+    state.receiptKnown = id;
+  } else showReceipt(I18N.term("접수 여부를 확인 중입니다. 작업 목록을 다시 확인하세요."),false);
+}
 async function findAcceptedAnalysis(submissionId, stillCurrent) {
   // A lost response is ambiguous. Only attach a job carrying this exact receipt.
   for (let attempt = 0; attempt < 8 && stillCurrent(); attempt++) {
     if (attempt) await new Promise(resolve => setTimeout(resolve, 2000));
     if (!stillCurrent()) return null;
     try {
-      const page = await api('/api/jobs?limit=100', undefined, {timeoutMs: 5000});
-      const job = [...(page.active_jobs || []), ...page.jobs].find(
-        item => item.kind === 'analysis' && item.submission_id === submissionId);
+      const {job} = await api('/api/submissions/' + encodeURIComponent(submissionId), undefined, {timeoutMs:5000});
       if (job) return job;
     } catch (error) {
       if (error.responseRejected) throw error;
@@ -984,18 +1019,30 @@ async function submitReviewedAnalysis() {
     const payload = {submission_id:submissionId, reuse_results:!$('force-rerun').checked,
       input_id:input.id, mode, name:$('job-name').value, mock:input.config.run.mock,
       ...(budgetSeconds !== null ? {budget_seconds:budgetSeconds}: {})};
-    notice('서버에서 분석 입력과 설치 파일을 확인 중입니다. 몇 분 걸릴 수 있습니다. 다시 누르지 않아도 접수되면 작업 화면이 열립니다.');
+    rememberRequest(submissionId);
+    state.receiptKnown = null;
+    renderInputReadiness();
+    showReceipt(I18N.term("접수 중입니다. 다시 누르지 않아도 됩니다."));
     let job;
     try {
       // Cold verification of shared model files can take several minutes on a lab server.
       job = await api('/api/jobs', payload, {timeoutMs:600000});
     } catch (error) {
-      if (error.responseRejected) throw error;
+      if (error.responseRejected && error.httpStatus < 500 && error.httpStatus !== 408) {
+        rememberRequest(null);
+        showReceipt(I18N.term("접수하지 못했습니다. 오류 내용을 확인하세요."));
+        throw error;
+      }
+      showReceipt(I18N.term("접수 여부를 확인 중입니다. 작업 목록을 다시 확인하세요."));
       if (!stillCurrent()) return;
       notice('서버에서 이 요청의 작업을 찾고 있습니다.');
       job = await findAcceptedAnalysis(submissionId, stillCurrent);
       if (!stillCurrent()) return;
       if (!job) throw error;
+    }
+    if (state.lastRequest === submissionId) {
+      showReceipt(receiptMessage(job),false);
+      state.receiptKnown = submissionId;
     }
     if (!stillCurrent()) {
       // A confirmed submission can finish after the researcher switches tabs.
@@ -1005,7 +1052,7 @@ async function submitReviewedAnalysis() {
     }
     view('jobs'); state.nextAnalysis?.(); state.submissionNoticeJob=job.id;
     await selectJob(job.id);
-    notice('작업을 등록했습니다. 브라우저를 닫아도 실행됩니다.');
+    notice(receiptMessage(job));
   } finally { state.analysisSubmitting=false; renderInputReadiness(); }
 }
 function renderAnalysisScale(cfg, mode) {
@@ -1152,6 +1199,7 @@ function initAlternativeInputs() {
   syncAlternativeInputs();
 }
 function invalidateInput() {
+  if ($("analysis-receipt")) $("analysis-receipt").hidden = true;
   state.inputRevision++;
   state.input = null;
   state.readiness = null;
@@ -1396,7 +1444,7 @@ async function prepareInput() {
 function renderInputReadiness() {
   $("start-job").disabled = Boolean(state.analysisSubmitting || !state.input || !state.readiness);
   $("diagnose-input").hidden = Boolean(state.readiness);
-  I18N.text($("input-next-step"), I18N.term(state.readiness
+  I18N.text($("input-next-step"), I18N.term(state.analysisSubmitting ? "접수 중입니다. 다시 누르지 않아도 됩니다." : state.readiness
     ? "입력 확인 완료 · 아래 분석 실행을 누르세요. 아직 구조 예측은 시작하지 않았습니다."
     : "입력은 확인했습니다. 선택한 엔진의 환경 확인 기록이 필요합니다. 환경 확인 후 이 화면으로 돌아오세요."));
 }
@@ -1412,11 +1460,28 @@ function environmentPayload() {
   const mode = $("environment-mode").value;
   return {mode, config: state.starter.modes[mode].native_override};
 }
+function environmentTiming(job) {
+  const duration = seconds => seconds == null ? I18N.term("미기록")
+    : seconds >= 3600 ? I18N.format("{0}시간 {1}분", [Math.floor(seconds/3600), Math.floor(seconds/60)%60])
+    : seconds >= 60 ? I18N.format("{0}분 {1}초", [Math.floor(seconds/60), seconds%60])
+    : I18N.format("{0}초", [seconds]);
+  return I18N.format("GPU 대기 {0} · 실제 점검 {1}", [duration(job.timing.gpu_wait_seconds),
+    job.timing.check_seconds == null && job.state === "queued" ? I18N.term("시작 전") : duration(job.timing.check_seconds)]);
+}
 function renderEnvironmentStatus() {
   const waiting = Boolean(state.environmentJob || state.environmentSubmitting), ready = state.environment?.ready === true;
   I18N.text($("environment-context"), I18N.term(state.environmentTarget ? "현재 입력에서 선택한 엔진을 확인합니다." : "작은 시작 설정의 기본 엔진을 확인합니다."));
-  I18N.text($("environment-status"), I18N.term(waiting
-    ? "GPU·프로그램·모델 파일을 확인하고 있습니다. 이 화면에서 완료를 기다려 주세요."
+  const env = state.environment || {};
+  const timer = $("environment-timing");
+  if (timer) {
+    timer.hidden = !env.timing;
+    if (env.timing) I18N.text(timer,environmentTiming(env));
+  }
+  I18N.text($("environment-status"), I18N.term(state.environmentSubmitting ? "환경 확인을 접수 중입니다."
+    : waiting ? (env.state === "cancelling" ? "환경 확인을 취소하고 있습니다."
+      : env.state === "running" ? "환경 점검 중입니다."
+      : env.phase === "waiting_for_gpu" ? "GPU 대기 중입니다. 자리가 나면 환경 점검을 시작합니다."
+      : "환경 확인이 접수되었습니다. 점검 시작을 기다립니다.")
     : state.environmentLoading ? "환경 확인 기록을 불러오고 있습니다."
     : ready ? "환경 확인 완료 · 분석 준비하기를 누르세요."
     : state.environment?.reason === "status_unavailable" ? "환경 확인 기록을 불러오지 못했습니다. 잠시 후 다시 조회합니다. 기존 결과는 계속 열 수 있습니다."
@@ -1645,8 +1710,16 @@ async function refreshJobs() {
     const page = await api("/api/jobs", undefined, {timeoutMs: 15000});
     state.jobs = [...new Map([...(page.jobs || []), ...(page.active_jobs || [])].map(job => [job.id, job])).values()]
       .sort((a, b) => b.created - a.created || String(b.id).localeCompare(String(a.id)));
+    if (state.lastRequest && !state.restoringReceipt && state.receiptKnown !== state.lastRequest) {
+      state.restoringReceipt = true;
+      restoreReceipt().catch(() => {}).finally(() => { state.restoringReceipt = false; });
+    }
     if (state.environmentJob) {
       const checked = state.jobs.find(j => j.id === state.environmentJob);
+      if (checked && ["queued", "running", "cancelling"].includes(checked.state)) {
+        state.environment = {...state.environment, state:checked.state, phase:checked.phase, timing:checked.timing};
+        renderEnvironmentStatus();
+      }
       if (checked && !["queued", "running", "cancelling"].includes(checked.state)) {
         state.environmentJob = null;
         await refreshEnvironmentStatus();
@@ -1696,6 +1769,7 @@ async function refreshJobs() {
           I18N.format("{0} · {1} · {2} · {3}초", [(states[job.state] ? I18N.term(states[job.state]) : job.state), I18N.term(jobPhaseCaption(job)), I18N.term(jobProgressCaption(job)), Math.round(job.elapsed_seconds || 0)]),
         ),
       );
+      if (job.timing) $("job-detail").append(el("p",environmentTiming(job),"next-step"));
       if (job.researcher) $("job-detail").append(el("p", I18N.concat([I18N.term("담당자"), " · ", job.researcher])));
       if (job.state === "queued" && job.phase === "waiting_for_gpu") {
         const reading = job.gpu_reading || {};
@@ -4153,6 +4227,13 @@ async function boot() {
     action("lab-usage-next", () => refreshLabUsage(true));
     action("lab-logout", async () => { await api("/api/lab/logout", {}); window.location.reload(); });
   }
+  state.receiptKey = JSON.stringify(["ncf-submission",session.workspace, session.researcher || ""]);
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(state.receiptKey));
+    if (saved && /^[A-Za-z0-9_-]{12,100}$/.test(saved.id) && Number.isFinite(saved.at)) {
+      state.lastRequest = saved.id; state.requestAt = saved.at;
+    }
+  } catch (_) {}
   state.presets = session.presets || {};
   state.planningDefaults = session.planning_defaults || {};
   I18N.text($("platform-version"), session.version ? "v" + session.version : "");

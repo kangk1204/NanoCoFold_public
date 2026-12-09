@@ -30,8 +30,8 @@ def installation(root):
     return location, workspace, python, uv
 
 
-def update(root=ROOT, *, run=subprocess.run):
-    location, workspace, python, uv = installation(root)
+def update(root=ROOT, *, installed_at=None, run=subprocess.run):
+    location, workspace, python, uv = installation(installed_at or root)
     # This operation neither selects nor probes a GPU, and never initializes or
     # replaces the workspace. No setup/doctor/analysis command is invoked.
     environment = {**os.environ, "PYTHONUNBUFFERED": "1", "CUDA_VISIBLE_DEVICES": ""}
@@ -72,10 +72,14 @@ if __name__ == "__main__":
     try:
         # Use the installed Python for its job database and dependency checks.
         # The host Python can use a different SQLite library (notably on macOS).
-        _, _, managed_python, _ = installation(ROOT)
+        import argparse
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--installed-at", type=Path, default=ROOT)
+        destination = parser.parse_args().installed_at.resolve()
+        _, _, managed_python, _ = installation(destination)
         if Path(sys.executable).absolute() != managed_python:
-            os.execv(str(managed_python), [str(managed_python), str(Path(__file__).resolve())])
-        update()
+            os.execv(str(managed_python), [str(managed_python), str(Path(__file__).resolve()), *sys.argv[1:]])
+        update(installed_at=destination)
     except (OSError,ValueError,KeyError,subprocess.SubprocessError,sqlite3.Error) as error:
         print("업데이트 실패 / Update failed: " + str(error),file=sys.stderr)
         sys.exit(1)

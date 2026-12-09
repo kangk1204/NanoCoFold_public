@@ -108,8 +108,8 @@ test('lost analysis receipt finds the exact accepted job with GET and never resu
  c.api=async (path, body)=>{
    calls.push({path, body});
    if(body) throw Error('lost');
-   const unrelated={kind:'analysis',name:'opaque',id:'other',submission_id:'different'};
-   return {active_jobs:[unrelated],jobs:calls.length===2?[]:[{...unrelated,id:'accepted',submission_id:c.state.submissionId}]};
+   assert.equal(path,'/api/submissions/'+c.state.submissionId);
+   return {job:calls.length===2?null:{kind:'analysis',name:'opaque',id:'accepted',submission_outcome:'existing_job'}};
  };
  await c.submitReviewedAnalysis();
  assert.deepEqual(selected,['accepted']);
@@ -121,8 +121,8 @@ test('missing or rejected analysis receipts never open a different job', async (
    const {c}=fixture();ready({c},design);c.setTimeout=fn=>fn();
    let posts=0,reads=0;c.selectJob=async ()=>assert.fail('opened an unrelated job');
    c.api=async (path,body)=>{
-     if(body){posts++;const err=Error('submission not confirmed');err.responseRejected=rejected;throw err;}
-     reads++;return {jobs:[{kind:'analysis',name:'opaque',id:'older',submission_id:'old'}]};
+     if(body){posts++;const err=Error('submission not confirmed');err.responseRejected=rejected;err.httpStatus=rejected?400:undefined;throw err;}
+     assert.equal(path,'/api/submissions/'+c.state.submissionId);reads++;return {job:null};
    };
    await assert.rejects(c.submitReviewedAnalysis(),/submission not confirmed/);
    assert.equal(posts,1);assert.equal(reads,rejected?0:8);
