@@ -1,6 +1,7 @@
 """Re-scoring must preserve the prediction source, values and recorded selection."""
 import hashlib
 import json
+import zipfile
 
 import pandas as pd
 import pytest
@@ -38,6 +39,23 @@ def run_config(tmp_path, case):
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(cfg))
     return mode, path
+
+
+@pytest.mark.parametrize("command", [("design",), ("run", "--mode", "design")], ids=["direct", "run-mode"])
+def test_design_commands_deliver_report_at_completion(tmp_path, command):
+    _, config = run_config(tmp_path, "design")
+    run = tmp_path / "run"
+    assert cli.main([*command, "--config", str(config), "--run-dir", str(run), "--mock"]) == 0
+
+    state = json.loads((run / "run_state.json").read_text())
+    assert state["execution"]["state"] == "complete"
+    final = state["phases"]["final"]
+    assert final.get("delivery_status") == "complete"
+    archive_path = run / "report_delivery.zip"
+    assert final["delivery"] == str(archive_path)
+    with zipfile.ZipFile(archive_path) as archive:
+        assert archive.testzip() is None
+        assert {"report.html", "sequences.fasta", "candidates.csv", "delivery_manifest.json"} <= set(archive.namelist())
 
 
 def published(run):

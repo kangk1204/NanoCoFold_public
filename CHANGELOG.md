@@ -3,6 +3,11 @@
 README 기본판은 영어입니다. 웹은 첫 방문 시 브라우저의 한국어·영어 설정을 따르며, 저장된 선택과 URL의 언어 지정이 우선합니다. README 상단에서 한국어판으로 이동할 수 있고, 플랫폼 및 새 오프라인 보고서는 English/한국어를 즉시 전환하고 선택을 저장합니다. 입력·후보 ID·서열·수치·원본 로그·설정은 번역하거나 변경하지 않습니다. 언어 전환 시 사본 수 입력·체인 체크박스·선택한 모델과 PAE를 유지합니다. (2026-10-15)
 
 
+## 미출시 · Unreleased
+
+- `nanocofold design`으로 실행해도 완료 후 작업 폴더에 `report_delivery.zip`이 저장됩니다.
+- `nanocofold design` now saves `report_delivery.zip` in the run directory on completion.
+
 ## 0.4.8rc15 — 2026-12-09
 
 작업을 제출하면 새 접수, 기존 작업 연결, 저장 결과 연결을 구분합니다. 환경 확인에는 GPU 대기 시간과 실제 점검 시간이 따로 표시됩니다. ZIP 설치는 새 ZIP의 `update.sh --installed-at`으로 업데이트할 수 있습니다.

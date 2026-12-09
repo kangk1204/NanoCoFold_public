@@ -558,7 +558,7 @@ def _execute_command(args) -> int:
                 state = RunState(run_dir)
                 _persist_prediction_stages(state, cfg)
                 will_deliver = ("final" in state.data.get("phases", {}) and
-                    args.command in {"run", "complex", "screen", "mature", "score", "report"})
+                    args.command in {"run", "complex", "design", "screen", "mature", "score", "report"})
                 if will_deliver:
                     final = dict(state.get_phase("final"))
                     final.update(delivery_status="pending")
