@@ -2404,7 +2404,9 @@ const NCF_TRANSLATIONS = Object.freeze({
   "환경과 설치": "Environment and installation",
   "계산은 Linux x86_64 NVIDIA GPU 호스트에서 실행합니다. 연구자 PC는 브라우저와 SSH 포트포워딩으로 접속합니다.": "Computation runs on a Linux x86_64 NVIDIA GPU host. Researchers connect from their PC using a browser and SSH port forwarding.",
   "설치 프로필": "Installation profile",
-  "core는 본체와 CPU 데모, design은 RFantibody·BoltzGen과 Boltz-2·Chai-1, screen은 보유 VHH 비교, mature는 변이 평가 환경을 준비합니다. 네 엔진 독립 비교에는 design 또는 screen 설치 후 colabfold와 opendde를 각각 추가하세요. all에도 이 두 선택 엔진은 포함되지 않습니다. 대형 MSA DB는 선택 설치입니다.": "Core installs the application and CPU demo; design installs RFantibody, BoltzGen, Boltz-2, and Chai-1; screen supports existing VHH comparison; mature supports variant evaluation. For an independent four-engine comparison, install design or screen, then add colabfold and opendde separately. These two optional engines are not included in all. A large MSA database is optional.",
+  "core는 화면과 CPU 데모용입니다. design은 새 나노바디 설계, screen은 보유 후보 비교, mature는 변이 평가용입니다. all에는 ColabFold와 OpenDDE를 포함한 네 예측 엔진이 들어 있습니다. 대형 MSA DB는 별도로 설치합니다.": "Use core for the interface and CPU demos, design for new nanobodies, screen to compare candidates, and mature for variants. The all profile includes all four prediction engines, including ColabFold and OpenDDE. Large MSA databases are installed separately.",
+  "점검 결과 미기록": "Check result not recorded",
+  "준비가 필요한 항목": "Items that need attention",
   "프로필": "Profile",
   "프로필 설치": "Install profile",
   "현재 입력·모드 환경 점검": "Check environment for current input / mode",
@@ -6067,10 +6069,12 @@ async function refreshJobs() {
       }
     }
     if (state.environment?.reason === "status_unavailable") await refreshEnvironmentStatus();
+    const checkCaption = job => job.diagnostics?.ok === true ? "환경 확인 통과"
+      : job.diagnostics?.ok === false ? "환경 확인 미충족" : "점검 결과 미기록";
     const jobButton = job => {
       const type = job.kind === "analysis" ? "분석" : job.kind === "diagnostics" ? "환경 확인" : "프로그램 설치";
       const outcome = job.phase === "reused" ? "기존 결과 재사용" : job.kind === "diagnostics" && job.state === "complete"
-        ? job.diagnostics?.ok === true ? "환경 확인 통과" : "환경 확인 미충족"
+        ? checkCaption(job)
         : states[job.state] || job.state;
       const button = el("button", I18N.concat([I18N.term(type), " · ", job.kind === "analysis" ? job.name : job.mode,
         " · ", I18N.term(outcome)]), "job-row" + (job.id === state.job ? " active" : ""));
@@ -6106,7 +6110,9 @@ async function refreshJobs() {
       $("job-detail").replaceChildren(
         el(
           "p",
-          I18N.format("{0} · {1} · {2} · {3}초", [(states[job.state] ? I18N.term(states[job.state]) : job.state), I18N.term(jobPhaseCaption(job)), I18N.term(jobProgressCaption(job)), Math.round(job.elapsed_seconds || 0)]),
+          job.kind === "diagnostics" && job.state === "complete"
+            ? I18N.concat([I18N.term(checkCaption(job)), " · ", I18N.format("{0}초", [Math.round(job.elapsed_seconds || 0)])])
+            : I18N.format("{0} · {1} · {2} · {3}초", [(states[job.state] ? I18N.term(states[job.state]) : job.state), I18N.term(jobPhaseCaption(job)), I18N.term(jobProgressCaption(job)), Math.round(job.elapsed_seconds || 0)]),
         ),
       );
       if (job.timing) $("job-detail").append(el("p",environmentTiming(job),"next-step"));
@@ -6131,7 +6137,8 @@ async function refreshJobs() {
         $("job-detail").append(el("span", I18N.term("MOCK · 합성 결과"), "badge"));
       if (job.error)
         $("job-detail").append(el("div", I18N.term(job.error), "warning error"));
-      const actionKey = JSON.stringify([job.id, job.state, Boolean(job.can_resume), job.kind, job.result_id || null, cancellationGeneration(job)]);
+      const actionKey = JSON.stringify([job.id, job.state, Boolean(job.can_resume), job.kind, job.result_id || null, cancellationGeneration(job),
+        ...(job.kind === "diagnostics" ? [job.diagnostics?.ok, document.documentElement.lang] : [])]);
       const rebuildActions = state.jobActionKey !== actionKey;
       if (rebuildActions) {
         // Keep an edited budget input and its focus intact during ordinary polling.
@@ -6197,12 +6204,20 @@ async function refreshJobs() {
         state.jobActionButtons.push(button);
       }
       }
-      if (job.kind === "diagnostics") {
+      if (job.kind === "diagnostics" && job.state === "complete" && job.diagnostics?.ok === true) {
         $("job-detail").append(el("p", I18N.term("환경 확인이 완료됐습니다. 분석 준비하기를 눌러 입력을 준비하세요."), "job-next-step"));
         if (rebuildActions) {
           const button = el("button", I18N.term("분석 준비하기"));
           button.onclick = () => { view("input"); state.showInputReview?.(); };
           $("job-actions").prepend(button);
+        }
+      } else if (job.kind === "diagnostics" && job.state === "complete" && job.diagnostics?.ok === false && rebuildActions) {
+        const failed = (Array.isArray(job.diagnostics.checks) ? job.diagnostics.checks : []).filter(c => c?.required && c.ok === false);
+        if (failed.length) {
+          const details = el("details"), body = el("div");
+          details.append(el("summary", I18N.term("준비가 필요한 항목")), body);
+          renderDiagnostics({ok:false, checks:failed}, body, false);
+          $("job-actions").append(details);
         }
       } else if (job.kind === "analysis" && !job.result_id) {
         $("job-detail").append(el("p", I18N.term(["queued", "running", "cancelling"].includes(job.state)
@@ -7840,9 +7855,8 @@ function diagnosticAction(check) {
   return profile ? I18N.format("설치 폴더에서 {0} 실행 후 다시 확인하세요.", ["bash install.sh --profile " + profile])
     : "선택한 모드의 설치 프로필을 설치하고 작업 로그를 확인하세요.";
 }
-function renderDiagnostics(diagnosis) {
+function renderDiagnostics(diagnosis, output = $("diagnostics-output"), showOriginal = true) {
   if (!diagnosis) return;
-  const output = $("diagnostics-output");
   output.replaceChildren(el("h3", I18N.term(Array.isArray(diagnosis.checks) && diagnosis.checks.length
     ? diagnosis.ok ? "실행 준비 통과" : "실행 준비 미충족" : "환경 확인 기록")));
   if (!Array.isArray(diagnosis.checks) || !diagnosis.checks.length) {
@@ -7860,6 +7874,7 @@ function renderDiagnostics(diagnosis) {
     body.append(row);
   }
   const scroll = el("div", null, "scroll"); scroll.append(grid); output.append(scroll);
+  if (!showOriginal) return;
   const original = el("details"), raw = el("pre");
   original.id = "diagnostics-original";
   raw.textContent = JSON.stringify(diagnosis, null, 2);

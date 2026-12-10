@@ -5,6 +5,8 @@ README 기본판은 영어입니다. 웹은 첫 방문 시 브라우저의 한�
 
 ## 미출시 · Unreleased
 
+- 환경 확인 상세에서 필수 점검을 통과해야 ‘분석 준비하기’가 표시됩니다. 미충족 항목은 상세에서 바로 확인할 수 있습니다.
+- Job details now offer analysis preparation only after required checks pass and show which checks need attention.
 - `nanocofold design`으로 실행해도 완료 후 작업 폴더에 `report_delivery.zip`이 저장됩니다.
 - `nanocofold design` now saves `report_delivery.zip` in the run directory on completion.
 

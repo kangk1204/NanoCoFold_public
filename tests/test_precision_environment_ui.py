@@ -101,3 +101,53 @@ def test_environment_status_error_does_not_block_existing_result_navigation(idle
         expect(page.locator("#start-job")).to_be_disabled()
         browser.close()
     assert app.state.jobs.store.list() == []
+
+
+@pytest.mark.skipif(os.environ.get("NANOCOFOLD_BROWSER_TEST") != "1", reason="Real Chromium UI gate")
+def test_job_details_offer_preparation_only_for_passed_diagnostics(idle_platform):
+    from playwright.sync_api import expect, sync_playwright
+    app, url = idle_platform
+    job = app.state.jobs.create({"mode": "design", "environment_only": True}, kind="diagnostics")
+    failed = {"ok":False, "checks":[{"name":"chai1.env_imports", "required":True, "ok":False},
+                                    {"name":"gpu", "required":True, "ok":True}]}
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        for state, diag in [("complete", failed), ("queued", None), ("running", None),
+                            ("cancelled", None), ("failed", None), ("complete", None),
+                            ("complete", {"ok":True, "checks":[]})]:
+            app.state.jobs.store.update(job["id"], state=state, phase=state, diagnostics=diag)
+            for lang in ("ko", "en"):
+                page.goto(url + "/?lang=" + lang)
+                expect(page.locator("body")).to_have_attribute("data-startup", "ready")
+                page.locator('[data-view="jobs"]').click()
+                page.locator("#job-list .job-row").click()
+                expect(page.locator("#job-title")).to_have_text("환경 확인" if lang == "ko" else "Environment check")
+                success = state == "complete" and diag is not None and diag["ok"]
+                go = page.locator("#job-actions").get_by_role("button", name="분석 준비하기" if lang == "ko" else "Prepare analysis")
+                expect(go).to_have_count(1 if success else 0)
+                if state == "complete" and diag is failed:
+                    details = page.locator("#job-actions details")
+                    details.locator("summary").click()
+                    expect(details).to_contain_text("Chai-1")
+                    expect(details).not_to_contain_text("NVIDIA GPU")
+                if state == "complete" and diag is None:
+                    expect(page.locator("#job-detail")).to_contain_text("점검 결과 미기록" if lang == "ko" else "Check result not recorded")
+        browser.close()
+
+
+def test_installation_help_matches_core_and_all_engine_profiles():
+    from html.parser import HTMLParser
+    from nanocofold.install import PROFILES
+    class Text(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.parts = []
+        def handle_data(self, data):
+            self.parts.append(data)
+    text = Text()
+    text.feed((ROOT / "nanocofold/templates/platform.html").read_text())
+    help_text = " ".join(" ".join(text.parts).split())
+    assert not PROFILES["core"]
+    assert {"boltz2", "chai1", "colabfold", "opendde"}.issubset(PROFILES["all"])
+    assert "all에는 ColabFold와 OpenDDE를 포함한 네 예측 엔진" in help_text
