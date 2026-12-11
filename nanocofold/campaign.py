@@ -347,9 +347,13 @@ def _diverse(frame: pd.DataFrame, n: int, primary_n: int = 16) -> pd.DataFrame:
 
 def _initial_pool(frame: pd.DataFrame, n: int) -> pd.DataFrame:
     """Avoid selecting only an arbitrary FASTA prefix when a library exceeds the cap."""
-    ordered = frame.sort_values(["dev_severe", "design_id"], kind="stable")
+    ordered = frame.copy()
     if "esm_llr" in ordered:
-        ordered = ordered.sort_values("esm_llr", ascending=False, kind="stable")
+        ordered["_initial_esm"] = pd.to_numeric(ordered["esm_llr"], errors="coerce").fillna(float("-inf"))
+        ordered = ordered.sort_values(["dev_severe", "_initial_esm", "design_id"],
+                                      ascending=[True, False, True], kind="stable")
+    else:
+        ordered = ordered.sort_values(["dev_severe", "design_id"], kind="stable")
     chosen = []
     representatives = []
     deferred = []

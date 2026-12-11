@@ -310,10 +310,22 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
                     if isinstance(nested,(list,dict)): visit(nested)
         visit(payload)
 
-    async def body(request):
-        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
-            raise HTTPException(415, "JSON 요청만 지원합니다.")
+    async def body(request, *, allow_empty: bool = False):
+        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         chunks, length = [], 0
+        if content_type != "application/json":
+            if not allow_empty:
+                raise HTTPException(415, "JSON 요청만 지원합니다.")
+            # Legacy cancel requests may have no body and no Content-Type.
+            # Still enforce the same bounded stream before accepting empty={}.
+            async for chunk in request.stream():
+                length += len(chunk)
+                if length > MAX_REQUEST:
+                    raise HTTPException(413, "요청은 20MB 이하여야 합니다.")
+                chunks.append(chunk)
+            if length == 0:
+                return {}
+            raise HTTPException(415, "JSON 요청만 지원합니다.")
         async for chunk in request.stream():
             length += len(chunk)
             if length > MAX_REQUEST:
@@ -479,7 +491,7 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
 
     @app.post("/api/batches/{identifier}/cancel")
     async def batch_cancel(identifier: str, request: Request):
-        payload = await body(request) if await request.body() else {}
+        payload = await body(request, allow_empty=True)
         return present_metadata(await asyncio.to_thread(batches.cancel, identifier, expected_cancel=payload.get("expected_cancel"), researcher=request.state.researcher))
 
     def effective(request, payload):
@@ -623,17 +635,22 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
         except (UnicodeError, ValueError):
             raise HTTPException(400)
         name = form.get("name", [""])[0].strip()
+        from .lab import account_name as normalize_account_name
+        try:
+            limiter_name = normalize_account_name(name)
+        except ValueError:
+            limiter_name = "\x00invalid-name"
         now = time.monotonic()
         for account in list(login_attempts):
             login_attempts[account] = [stamp for stamp in login_attempts[account] if now - stamp < 60]
             if not login_attempts[account]:
                 login_attempts.pop(account)
-        if len(login_attempts.get(name, [])) >= 5 or logins_inflight.get(name, 0) >= 2:
+        if len(login_attempts.get(limiter_name, [])) >= 5 or logins_inflight.get(limiter_name, 0) >= 2:
             return login_page(busy=True)
-        if len(login_attempts) >= 2048 and name not in login_attempts:
+        if len(login_attempts) >= 2048 and limiter_name not in login_attempts:
             return login_page(busy=True)
-        login_attempts.setdefault(name, []).append(now)
-        logins_inflight[name] = logins_inflight.get(name, 0) + 1
+        login_attempts.setdefault(limiter_name, []).append(now)
+        logins_inflight[limiter_name] = logins_inflight.get(limiter_name, 0) + 1
         try:
             async with password_check_slot() as available:
                 if not available:
@@ -642,11 +659,11 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
                 if not key:
                     await asyncio.sleep(.35)
                     return login_page(True)
-            login_attempts.pop(name, None)
+            login_attempts.pop(limiter_name, None)
         finally:
-            logins_inflight[name] -= 1
-            if not logins_inflight[name]:
-                logins_inflight.pop(name)
+            logins_inflight[limiter_name] -= 1
+            if not logins_inflight[limiter_name]:
+                logins_inflight.pop(limiter_name)
         response = RedirectResponse("/", status_code=303)
         response.set_cookie(lab.cookie, key, max_age=12*3600, httponly=True, samesite="strict")
         return response
@@ -876,7 +893,7 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
     async def job_cancel(identifier: str, request: Request):
         if request.state.researcher:
             require_owner(request, await asyncio.to_thread(manager.store.get, identifier))
-        payload = await body(request) if await request.body() else {}
+        payload = await body(request, allow_empty=True)
         return present_job(await asyncio.to_thread(manager.cancel, identifier, expected_cancel=payload.get("expected_cancel")))
 
     @app.post("/api/jobs/{identifier}/resume")
@@ -912,7 +929,11 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
         cfg = normalized_installation_config(workspace, payload.get("config"), mode=payload.get("mode"))
         from .jobs import allowed_gpu
         gpu = allowed_gpu(payload.get("gpu", os.environ.get("NANOCOFOLD_GPU", "0")))
-        return native(await asyncio.to_thread(readiness, workspace, cfg, manager.store, gpu=gpu, researcher=request.state.owner))
+        result = await asyncio.to_thread(readiness, workspace, cfg, manager.store, gpu=gpu, researcher=request.state.owner)
+        if request.state.researcher and not request.state.admin:
+            from ..utils.presentation import portable_metadata
+            result = portable_metadata(result, root=workspace)
+        return native(result)
 
     @app.get("/api/diagnostics")
     def diagnostic_list(request: Request):
@@ -975,7 +996,7 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
     @app.post("/api/results/open")
     async def results_open(request: Request):
         payload = await body(request)
-        if request.state.owner:
+        if request.state.researcher and not request.state.admin:
             raise HTTPException(403, "Open your submitted analyses from Results database.")
         def open_result():
             path = result_directory(payload.get("path", ""))

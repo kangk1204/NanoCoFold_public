@@ -431,10 +431,15 @@ def _search_exit_ready(process):
 
 def _argv(request, directory, manifest, mmseqs=None):
     tools = manifest["tools"]
+    names = list(PROFILE.get("databases", {}))
+    if not names:
+        raise LocalMSAError("Registered local MSA profile has no databases")
+    db1 = next((name for name in names if "uniref" in name.lower()), names[0])
+    db3 = next((name for name in names if "env" in name.lower()), names[-1])
     return [tools["colabfold_search"]["path"], str(directory / "queries.fasta"), PROFILE["db_root"], str(directory / "raw"),
             "--mmseqs", str(mmseqs or tools["mmseqs"]["path"]), "--threads", str(request["threads"]), "--gpu", "0",
             "--use-env", "1", "--use-templates", "0", "--pair-mode", "unpaired", "--db-load-mode", str(RESOURCE_POLICY["db_load_mode"]),
-            "--db1", "uniref30_2302_db", "--db3", "colabfold_envdb_202108_db", "--unpack", "1"]
+            "--db1", db1, "--db3", db3, "--unpack", "1"]
 
 
 def _worker(run_id, lock_fd):

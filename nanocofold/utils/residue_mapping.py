@@ -11,6 +11,7 @@ import csv
 import json
 from pathlib import Path
 
+from .atomic import check_output
 from .spreadsheet import csv_cell
 
 EXACT_TEXT_COLUMN = "_nanocofold_exact_text_v1"
@@ -22,7 +23,9 @@ def write_residue_mapping(path: Path, rows: list[dict]) -> None:
     fields = list(rows[0])
     if EXACT_TEXT_COLUMN in fields:
         raise ValueError("Reserved residue mapping encoding column")
-    with Path(path).open("w", newline="", encoding="utf-8-sig") as stream:
+    path = Path(path)
+    check_output(path, path.parent)
+    with path.open("w", newline="", encoding="utf-8-sig") as stream:
         writer = csv.DictWriter(stream, fieldnames=[*fields, EXACT_TEXT_COLUMN])
         writer.writeheader()
         for row in rows:

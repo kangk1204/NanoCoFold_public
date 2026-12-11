@@ -262,6 +262,9 @@ def install(args):
     if (workspace / ".venv-dev").is_symlink():
         raise ValueError("심볼릭 링크 core 환경은 변경하지 않습니다. 별도 workspace를 사용하세요.")
     environment = {**os.environ, "PYTHONUNBUFFERED": "1", "NANOCOFOLD_ROOT": str(workspace)}
+    # The installer must exercise the package it is installing, not a source
+    # checkout inherited from the caller's shell.
+    environment.pop("PYTHONPATH", None)
     with contextlib.ExitStack() as stack:
         installation = stack.enter_context(lock(workspace / ".platform/public-install.lock"))
         environment["NANOCOFOLD_INSTALL_LOCK_FD"] = str(installation)

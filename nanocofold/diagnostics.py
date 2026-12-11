@@ -1439,8 +1439,7 @@ def _env_python(env: Path | None) -> Path | None:
 def _env_binary(env: Path | None, name: str) -> Path | None:
     if env:
         candidate = env / "bin" / name
-        if candidate.exists():
-            return candidate
+        return candidate if candidate.exists() else None
     found = shutil.which(name)
     return Path(found) if found else None
 

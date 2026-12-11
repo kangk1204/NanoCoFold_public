@@ -142,6 +142,20 @@ def prepare_specification(cfg: dict, phase: Path, target: dict) -> dict:
         raise ValueError("BoltzGen requires a prepared target structure")
     primary = str(target.get("chain_id") or cfg_get(cfg, "target.chain", "A"))
     source = pdb_io.load_structure(structure)
+    # A truncated prepared target is useful for RFantibody, but BoltzGen
+    # requires coordinates matching the full reviewed target sequence. Use the
+    # preserved raw full-length target instead of failing or silently removing
+    # internal residues.
+    declared_target_sequence = str(target.get("sequence") or "")
+    if declared_target_sequence and primary in pdb_io.chain_ids(source):
+        observed = pdb_io.chain_sequence(pdb_io.get_chain(source, primary))
+        if observed != declared_target_sequence and target.get("raw_structure"):
+            raw_path = Path(str(target["raw_structure"]))
+            if raw_path.is_file():
+                raw_source = pdb_io.load_structure(raw_path)
+                if (primary in pdb_io.chain_ids(raw_source)
+                        and pdb_io.chain_sequence(pdb_io.get_chain(raw_source, primary)) == declared_target_sequence):
+                    structure, source = raw_path, raw_source
     actual = pdb_io.chain_ids(source)
     partners = target.get("aux_chain_ids")
     if partners is None:
@@ -179,6 +193,12 @@ def prepare_specification(cfg: dict, phase: Path, target: dict) -> dict:
     hotspot_mode = cfg_get(cfg, "design.hotspot_mode", "none")
     if not isinstance(hotspot_mode, str) or hotspot_mode not in {"none", "specified"}:
         raise ValueError("design.hotspot_mode must be none|specified")
+    explicit_hotspots = cfg_get(cfg, "target.hotspots")
+    if hotspot_mode == "none" and isinstance(explicit_hotspots, list) and explicit_hotspots:
+        raise ValueError(
+            "target.hotspots가 지정되었지만 design.hotspot_mode=none입니다. "
+            "BoltzGen이 hotspot을 조용히 무시하지 않도록 design.hotspot_mode=specified로 설정하세요."
+        )
     if hotspot_mode == "specified":
         explicit = cfg_get(cfg, "target.hotspots")
         if not isinstance(explicit, list) or not explicit:
@@ -347,6 +367,8 @@ def _extract_candidates(phase: Path, contract: dict) -> pd.DataFrame:
 
 
 def run_design(cfg: dict, run_dir: Path, target: dict, mock=False, dry_run=False) -> dict:
+    from .input_review import validate_reviewed_input
+    validate_reviewed_input(cfg, design=True)
     settings(cfg)
     phase = Path(run_dir) / "02_design/boltzgen"
     phase.mkdir(parents=True, exist_ok=True)

@@ -321,11 +321,21 @@ def env_python(env: str | Path | None) -> Path:
 
 
 def env_executable(env: str | Path | None, name: str, dry_run: bool = False) -> Path:
-    """venv/bin/<name> 실행 파일을 찾는다. dry-run 시 미설치여도 이름만 반환한다."""
+    """Resolve an engine executable without escaping a configured environment.
+
+    A configured but incomplete environment must fail closed instead of
+    silently running an unrelated host binary from PATH.
+    """
     if env not in (None, "", "null"):
         candidate = Path(env) / "bin" / name
         if candidate.exists():
             return candidate
+        if dry_run:
+            return Path(name)
+        raise ToolError(
+            f"'{name}' 실행 파일이 지정된 환경에 없습니다: {Path(env) / 'bin' / name}. "
+            "envs/setup_*.sh 를 실행하거나 환경 경로를 확인하세요."
+        )
     found = shutil.which(name)
     if found:
         return Path(found)

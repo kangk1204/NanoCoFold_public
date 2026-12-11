@@ -50,7 +50,9 @@ def atomic_json(path, value):
 
 def cli(workspace, args, *, output=None):
     command = [sys.executable, '-m', 'nanocofold', 'batch', *args, '--workspace', str(workspace)]
-    result = subprocess.run(command, cwd=workspace, text=True, stdout=subprocess.PIPE)
+    environment = dict(os.environ)
+    environment.pop("PYTHONPATH", None)
+    result = subprocess.run(command, cwd=workspace, env=environment, text=True, stdout=subprocess.PIPE)
     if output:
         output.write_text(result.stdout)
     try:

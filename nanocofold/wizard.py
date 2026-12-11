@@ -294,6 +294,7 @@ class WizardSession:
                 "design": {"env": str(PROJECT_ROOT / "envs/rfantibody"),
                            "framework": str(PROJECT_ROOT / "data/frameworks/h-NbBCII10.pdb"),
                            "num_designs": 2, "chunk_size": 2, "mpnn": {"seqs_per_struct": 2},
+                           "hotspot_mode": hotspot_mode,
                            "env_vars": {"DGLBACKEND": "pytorch", "OMP_NUM_THREADS": "4"}},
                 "screen": {"engine": "boltz2", "boltz2_env": str(PROJECT_ROOT / "envs/boltz2"),
                            "restraint": {"enabled": False}},

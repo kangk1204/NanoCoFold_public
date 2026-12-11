@@ -315,6 +315,8 @@ def build_identity(workspace, cfg, gpu):
         if value:
             try:
                 path = _path(workspace, value)
+                if not path.is_file():
+                    raise ValueError("content path is not a regular file")
                 info = {"sha256": provenance.file_digest(path), "bytes": path.stat().st_size}
                 node[key] = {"content": info}
                 inputs[dotted] = info
