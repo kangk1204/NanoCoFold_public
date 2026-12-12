@@ -152,3 +152,10 @@ def test_colabfold_homodimer_still_rejects_a_stale_query(tmp_path):
     path.write_text("#4\t2\n>101\nPCDE\n>first_homolog\nACDF\n")
     with pytest.raises(ValueError, match="stale/nonquery"):
         colabfold_msa.read_multimer(path, {"A": "ACDE", "B": "ACDE"})
+
+
+def test_colabfold_reports_a_stale_full_query_before_the_unpaired_blocks(tmp_path):
+    path = tmp_path / "stale-full.a3m"
+    path.write_text("#3,3\t1,1\n>query\nACDYKK\n>A\nACD---\n>a1\nACE---\n>B\n---YAK\n>b1\n---YIK\n")
+    with pytest.raises(ValueError, match="first query"):
+        colabfold_msa.read_multimer(path, {"A": "ACD", "B": "YAK"})

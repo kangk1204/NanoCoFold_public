@@ -448,7 +448,8 @@ def read_multimer(path, chains, *, expected_sha256=None, max_sequences=2048):
     # With one unique sequence the first query is also the first block header.
     concatenated_query = len(sequences) > 1 and rows[0][1] == "".join(sequences)
     blocks = [[] for _ in sequences]
-    for header, row in (rows[1:] if concatenated_query else rows):
+    start_row = 1 if concatenated_query else 0
+    for row_number, (header, row) in enumerate(rows[start_row:], start=start_row):
         aligned = _aligned(row)
         if len(aligned) != sum(lengths):
             raise ValueError("Multimer A3M aligned row width differs from chain lengths")
@@ -461,6 +462,8 @@ def read_multimer(path, chains, *, expected_sha256=None, max_sequences=2048):
         if not occupied:
             continue
         if len(occupied) != 1:
+            if row_number == 0:
+                raise ValueError("Multimer A3M first query differs from actual chains")
             raise ValueError("Unpaired multimer MSA contains a paired homolog row")
         index = occupied[0]
         part = (prefix if index == 0 else "") + parts[index]
