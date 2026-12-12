@@ -63,7 +63,7 @@
     "nanocofold/design_boltzgen.py": "8c34cc4b113a99f081413b5a0b27dd6b37c1078faf418113a8dbabfcca327ebb",
     "nanocofold/design_reference_overlay.py": "a9a01fb3ba305849a54c22aa0280539e38aef090aa55751138c47ddf983288e6",
     "nanocofold/design_refinement.py": "145cef564b15a1d3d36c5befaccbd67b3c61b42374419d8b65584b588bebc0f6",
-    "nanocofold/design_rfantibody.py": "0da7841b75cf37e33d21379e2a623c869e20c6061a83a7057a7fcfd6a3fc78cf",
+    "nanocofold/design_rfantibody.py": "06e3ffc6687a51a46fca62fa0d318038e0b9dc101f59b9da1da2c6d3a528161a",
     "nanocofold/design_routing.py": "3a2419dc6205b50a80733654c186f86105eed1eef81df07395ebe865c752551e",
     "nanocofold/developability.py": "bb33f24d72a4748b10c238341fe5079f309b254c868f25dbb6e66ab98325c3c8",
     "nanocofold/diagnostics.py": "50293cf1481636111ef8ed5e3b29cc36ea92d9e60d9458a83a81681a90796806",

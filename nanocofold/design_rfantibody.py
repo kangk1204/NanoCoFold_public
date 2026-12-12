@@ -161,12 +161,13 @@ def run_design(cfg: dict, run_dir: Path, target_info: dict, mock: bool = False, 
         write_csv(phase_dir / "design_candidates.csv", candidates)
     info["num_candidates"] = len(candidates)
     info.setdefault("requested_run_seed", cfg_get(cfg, "run.seed"))
-    info.setdefault("seed_control", "not_executed_mock" if mock else "rf2_seed_explicit_proteinmpnn_deterministic_optional")
-    info.setdefault("stage_randomness_control", {
-        "rfdiffusion": {"explicit_seed_argument": False, "deterministic_toggle": bool(cfg_get(cfg, "design.deterministic", False))},
-        "proteinmpnn": {"explicit_seed_argument": False, "deterministic_toggle": bool(cfg_get(cfg, "design.deterministic", False))},
-        "rf2": {"explicit_seed_argument": True, "seed": cfg_seed(cfg, "run.seed")},
-    })
+    if mock:
+        info["seed_control"] = "not_executed_mock"
+        info["stage_randomness_control"] = {
+            "rfdiffusion": {"explicit_seed_argument": False, "deterministic_toggle": False},
+            "proteinmpnn": {"explicit_seed_argument": False, "deterministic_toggle": False},
+            "rf2": {"explicit_seed_argument": False},
+        }
     info.setdefault("paired_random_state_established", False)
     info["execution_mode"] = "mock_dry_run" if mock and dry_run else "mock" if mock else "dry_run" if dry_run else "real"
     result = {"candidates": candidates, "info": info, "phase_dir": phase_dir}

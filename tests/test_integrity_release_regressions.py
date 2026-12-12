@@ -50,6 +50,33 @@ def test_mock_rf2_reports_percent_units(tmp_path):
     assert frame.iloc[0].rf2_plddt_scale == "0-100"
 
 
+@pytest.mark.parametrize("mocked,dry_run", [(True, False), (True, True), (False, True)])
+def test_rf2_seed_receipt_matches_the_planned_command(tmp_path, monkeypatch, mocked, dry_run):
+    target = mock.make_mock_target_only("ACDE", tmp_path / "target.pdb")
+    cfg = {"run": {"seed": 97}, "design": {"num_designs": 1, "deterministic": True}}
+    commands = {}
+
+    def capture_command(env, argv, **options):
+        assert options["dry_run"]
+        commands[Path(argv[0]).name] = argv
+        return shell.RunResult(argv, 0, options.get("log_path"), 0.0)
+
+    monkeypatch.setattr(shell, "run_in_env", capture_command)
+    target_info = {"structure": target, "sequence": "ACDE", "hotspot_labels": []}
+    info = design_rfantibody.run_design(cfg, tmp_path / "run", target_info, mock=mocked, dry_run=dry_run)["info"]
+    record = info["stage_randomness_control"]
+    assert info["requested_run_seed"] == 97
+    if mocked:
+        assert commands == {}
+        assert info["seed_control"] == "not_executed_mock"
+        assert all(stage["explicit_seed_argument"] is False for stage in record.values())
+        assert all(not stage.get("deterministic_toggle") for stage in record.values())
+        assert "seed" not in record["rf2"]
+    else:
+        assert commands["rf2"][commands["rf2"].index("-s") + 1] == "97"
+        assert record["rf2"] == {"explicit_seed_argument": True, "seed": 97}
+
+
 @pytest.mark.parametrize("output_target,accepted", [("DEFG", True), ("HIKL", False)])
 def test_single_rf2_compares_output_to_the_actual_cropped_input(tmp_path, monkeypatch, output_target, accepted):
     target = mock.make_mock_target_only("DEFG", tmp_path / "cropped.pdb")
@@ -59,6 +86,8 @@ def test_single_rf2_compares_output_to_the_actual_cropped_input(tmp_path, monkey
 
     def fake_external_tool(env, argv, **opts):
         name = Path(argv[0]).name
+        if name == "rf2":
+            assert argv[argv.index("-s") + 1] == "42"
         if name == "qvscorefile":
             Path(argv[1]).with_suffix(".sc").write_text("tag\tpred_lddt\nfirst\t0.8\n")
         elif name == "qvextractspecific":
@@ -74,7 +103,9 @@ def test_single_rf2_compares_output_to_the_actual_cropped_input(tmp_path, monkey
     monkeypatch.setattr(shell, "run_in_env", fake_external_tool)
     info = {"structure": target, "sequence": "ACDEFGHIK", "chain_id": "A", "hotspot_labels": []}
     if accepted:
-        row = design_rfantibody.run_design(cfg, tmp_path / "run", info)["candidates"].iloc[0]
+        result = design_rfantibody.run_design(cfg, tmp_path / "run", info)
+        assert result["info"]["stage_randomness_control"]["rf2"] == {"explicit_seed_argument": True, "seed": 42}
+        row = result["candidates"].iloc[0]
         assert row.sequence == "RSTV"
     else:
         with pytest.raises(shell.ToolError, match="target"):

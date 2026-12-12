@@ -5,9 +5,9 @@ README 기본판은 영어입니다. 웹은 첫 방문 시 브라우저의 한�
 
 ## 0.4.8rc16 — 2026-12-12
 
-RF2 confidence values use declared units or the native score format. Extracted RF2 targets are checked against the actual input coordinates, including cropped targets. BoltzGen recovers full partner chains from the original structure, and ColabFold reads single-query A3M files for identical chains.
+RF2 confidence values use declared units or the native score format. Extracted RF2 targets are checked against the actual input coordinates, including cropped targets. BoltzGen recovers full partner chains from the original structure, and ColabFold reads single-query A3M files for identical chains. Mock runs now record that the native RFantibody tools were skipped.
 
-RF2 신뢰도 점수의 단위를 바로잡고, 잘라낸 표적도 입력 서열과 출력 구조가 일치하는지 확인합니다. BoltzGen은 잘린 파트너 체인을 원본 구조에서 복원하고, ColabFold는 동일한 두 체인의 MSA를 읽습니다.
+RF2 신뢰도 점수의 단위를 바로잡고, 잘라낸 표적도 입력 서열과 출력 구조가 일치하는지 확인합니다. BoltzGen은 잘린 파트너 체인을 원본 구조에서 복원하고, ColabFold는 동일한 두 체인의 MSA를 읽습니다. 연습 실행에서는 외부 RFantibody 도구를 실행하지 않았다고 기록합니다.
 
 - 환경 확인 상세에서 필수 점검을 통과해야 ‘분석 준비하기’가 표시됩니다. 미충족 항목은 상세에서 바로 확인할 수 있습니다.
 - Job details now offer analysis preparation only after required checks pass and show which checks need attention.
