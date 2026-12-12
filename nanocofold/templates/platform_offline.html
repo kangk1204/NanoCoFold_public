@@ -4712,7 +4712,27 @@ button.ncf-metric-help:focus-visible{outline:2px solid #176b68;outline-offset:2p
       keys.add(key);return true;
     });
   }
-  async function run({inputs,references=[],settings={},source=null,signal,progress=()=>{}}) {
+  // Older exports copied the configured value into the structure, without
+  // its source. Recover provenance only from the very same observation.
+  function seedInfo(d,observations) {
+    const same=observations.filter(r=>r.candidate_id===d.candidate_id);
+    const engine=x=>x==='boltz'?'boltz2':x;
+    const matches=d.observation_id?same.filter(r=>r.observation_id===d.observation_id)
+      :same.filter(r=>engine(r.engine||r.predictor_engine)===engine(d.engine||d.predictor_engine)
+        && r.seed!=null && String(r.seed)===String(d.seed));
+    const record=matches.length===1?matches[0]:null;
+    if(d.observation_id&&record) {
+      const expected=engine(record.engine||record.predictor_engine),actual=engine(d.engine||d.predictor_engine);
+      check(!expected||!actual||expected===actual,'identity');
+      check(record.seed==null||record.seed===''||d.seed==null||d.seed===''||String(record.seed)===String(d.seed),'identity');
+    }
+    const source=record?.seed_source||d.seed_source||
+      (matches.length&&matches.every(r=>r.seed_source==='config')?'config':null);
+    const value=d.seed==null||d.seed===''?record?.seed:d.seed;
+    const seed=value==null||value===''?null:value;
+    return {seed:source==='config'?null:seed,configuredSeed:source==='config'?seed:null,seedSource:source};
+  }
+  async function run({inputs,observations=[],references=[],settings={},source=null,signal,progress=()=>{}}) {
     const models=[],refs=[],comparisons=[],poses=[],errors=[],seen=new Set();
     const pause=async()=>{signal?.throwIfAborted();await new Promise(resolve=>setTimeout(resolve,0));signal?.throwIfAborted();};
     const aliases=new Map();
@@ -4729,14 +4749,14 @@ button.ncf-metric-help:focus-visible{outline:2px solid #176b68;outline-offset:2p
         if(seen.has(identity))throw Error('conflict');
         const m=model(d,settings);
         if(models.length)check(models[0].target.sequence===m.target.sequence && models[0].binder?.sequence===m.binder?.sequence,'sequence');
-        const info={candidate:d.candidate_id,observation:d.observation_id??null,engine:d.engine||d.predictor_engine||null,seed:d.seed??null,
+        const info={candidate:d.candidate_id,observation:d.observation_id??null,engine:d.engine||d.predictor_engine||null,...seedInfo(d,observations),
           targetChain:m.target.id,binderChain:m.binder?.id??null,sha256:hash,rawSha256:d.raw_content?await sha(d.raw_content):null,
           frame:'display',targetSha256:await sha(m.target.sequence),binderSha256:m.binder?await sha(m.binder.sequence):null,
           cdrSource:d.cdr?.source||null,cdrLabels:m.cdr?[...m.cdr]:null,...m.diagnostics};
         seen.add(identity+hash);seen.add(identity);
         // A representative and a recorded observation may point at the
         // same stored asset. Keep each real observation and count it once.
-        const aliasKey=JSON.stringify([info.candidate,info.engine,info.seed,hash]);
+        const aliasKey=JSON.stringify([info.candidate,info.engine,info.seed??info.configuredSeed,hash]);
         const slot=aliases.get(aliasKey);
         if(slot!=null) {
           const prev=checkpoint.models[slot];
@@ -4933,7 +4953,8 @@ globalThis.NanoCoFoldWorkbook=CatalogWorkbook;
     return t(...(messages[key]||['좌표와 파일 형식을 확인하세요.','Check coordinates and file format.']));
   }
   const na=()=>t('미평가','Not assessed');
-  const modelLabel=m=>({chai1:'Chai-1',boltz2:'Boltz-2',opendde:'OpenDDE',colabfold:'ColabFold'}[m.engine]||m.engine||'—')+' · '+(m.seed??'—');
+  const seedLabel=m=>m.configuredSeed!=null?t('설정값 ','Configured ')+m.configuredSeed:m.seed;
+  const modelLabel=m=>({chai1:'Chai-1',boltz2:'Boltz-2',opendde:'OpenDDE',colabfold:'ColabFold'}[m.engine]||m.engine||'—')+' · '+(seedLabel(m)??'—');
   const display=v=>v==null?na():Array.isArray(v)?(v.join(', ')||t('없음','None')):typeof v==='number'&&!Number.isInteger(v)?v.toFixed(3):String(v);
   const metrics=()=>({
     siteRecovery:t('표적 접촉 위치 회복률','Target footprint recovery'),siteShared:t('공통 접촉 위치 수','Shared positions'),siteNative:t('참조 접촉 위치 수','Reference positions'),sitePartner:t('참조 상대 체인','Reference partner'),
@@ -4976,7 +4997,7 @@ globalThis.NanoCoFoldWorkbook=CatalogWorkbook;
     const wb=new globalThis.NanoCoFoldWorkbook(),str=v=>v==null?na():Array.isArray(v)?display(v):v;
     const m=metrics(),k=[...refKeys,...tmKeys],j=[...modelKeys,...zoneKeys];
     const modelColumns=[t('후보','Candidate'),t('엔진','Engine'),'Seed',t('관측 ID','Observation ID')];
-    const identity=x=>[x.candidate,x.engine,x.seed,x.observation];
+    const identity=x=>[x.candidate,x.engine,seedLabel(x),x.observation];
     const compare=wb.addSheet(t('참조 비교','Reference'),[...modelColumns,t('참조','Reference'),t('범위','Scope'),t('표적 체인','Target chain'),t('VHH 체인','VHH chain'),...k.map(x=>m[x]),'SHA-256',t('참조 SHA-256','Reference SHA-256')]);
     for(const r of d.comparisons){
       const x=d.models[r.prediction];
@@ -5116,7 +5137,7 @@ globalThis.NanoCoFoldWorkbook=CatalogWorkbook;
     const d=result.checkpoint,labels=metrics(),tm=d.settings.kind==='membrane';
     const heading=s=>host.append(node('h4',s)),p=s=>host.append(node('p',s));
     const eng=t('엔진 · Seed','Engine · Seed');
-    if(d.models.some(x=>x.engine==null||x.seed==null))p(t('— 표시는 엔진 또는 Seed 기록이 없다는 의미입니다.','A dash marks unrecorded engine or Seed information.'));
+    if(d.models.some(x=>x.engine==null||seedLabel(x)==null))p(t('— 표시는 엔진 또는 Seed 기록이 없다는 의미입니다.','A dash marks unrecorded engine or Seed information.'));
     const dl=button(t('비교 Excel','Comparison Excel'),async()=>{
       dl.disabled=true;
       try{const blob=await workbook(d);if(!signal.aborted)save('structure_comparison.xlsx',blob);}
@@ -5331,7 +5352,7 @@ globalThis.NanoCoFoldWorkbook=CatalogWorkbook;
               const data=await config.load(entry);
               return {...data,sequence:config.rows.find(r=>r.candidate_id===entry.candidate_id)?.sequence};
             }}))];
-            const out=await S.run({inputs,references:form.refs,settings:settings(),source:config.source,signal:ac.signal,
+            const out=await S.run({inputs,observations:config.observations||[],references:form.refs,settings:settings(),source:config.source,signal:ac.signal,
               progress:(n,total)=>{if(!ac.signal.aborted)status.textContent=t('비교 중 ','Comparing ')+n+' / '+total;}});
             if(ac.signal.aborted||!alive)return;
             output=out;status.textContent='';
@@ -7735,7 +7756,7 @@ function attachComparison(data) {
   const panel = $("comparison-panel"), ui = window.NanoCoFoldComparison;
   if (!ui || !panel || !data?.content || !data.target_chain) return;
   const id = state.result.id, entries = offline ? window.NANOCOFOLD_OFFLINE.structures : state.observations;
-  ui.mount(panel, {data, scope:id, source:id, sequence:state.candidate.sequence, rows:state.rows,
+  ui.mount(panel, {data, scope:id, source:id, sequence:state.candidate.sequence, rows:state.rows, observations:state.observations,
     fetchPdb:offline ? null : fetchComparisonReference,
     entries:entries?.length ? entries : state.rows,
     load:entry => offline ? offlineStructure(entry) : api(

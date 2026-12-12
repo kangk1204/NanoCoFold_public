@@ -35,7 +35,7 @@ async function load(entry){
 }
 const inputs=[selected,...S.candidates(selected,rows,entries)].map(entry=>({entry,load:()=>load(entry)}));
 const source=await S.sha(text);
-const task=await S.sha(JSON.stringify([S.version,source,candidate,options]));
+const task=await S.sha(JSON.stringify([S.version,'seed-source-v2',source,candidate,options]));
 const output=resolve(dir,'structure_assessment.json');
 await mkdir(dirname(output),{recursive:true});
 const digest=join(dirname(output),'structure_assessment.sha256');
@@ -45,8 +45,9 @@ if(existing!==null){
   const recorded=(await readFile(digest,'utf8')).trim();
   if(!same||await S.sha(existing)!==recorded)throw Error('Different or changed result. Choose a fresh output directory.');
   console.log('Verified existing assessment',output);
+  if(JSON.parse(existing).errors?.length)process.exitCode=1;
 } else {
-  const {checkpoint}=await S.run({inputs,references:options.references,settings:options.settings,source});
+  const {checkpoint}=await S.run({inputs,observations:payload.observations?.rows||[],references:options.references,settings:options.settings,source});
   const data=JSON.stringify({...checkpoint,task},null,2)+'\n';
   // Never overwrite a previous result. Publish only a completely written file.
   const temp=output+'.'+randomUUID();

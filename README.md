@@ -2,7 +2,7 @@
 
 **English** · [한국어](README.ko.md)
 
-**[Current source](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · Compute package `0.4.8rc17`
+**[Current source](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · Compute package `0.4.8rc18`
 
 **Compare structures**　Select a candidate in Results, expand **Compare structures** and overlay saved predictions with reference coordinates. [Guide and Excel export](docs/STRUCTURE_COMPARISON.md)
 

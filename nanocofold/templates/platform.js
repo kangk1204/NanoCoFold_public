@@ -2373,7 +2373,7 @@ function attachComparison(data) {
   const panel = $("comparison-panel"), ui = window.NanoCoFoldComparison;
   if (!ui || !panel || !data?.content || !data.target_chain) return;
   const id = state.result.id, entries = offline ? window.NANOCOFOLD_OFFLINE.structures : state.observations;
-  ui.mount(panel, {data, scope:id, source:id, sequence:state.candidate.sequence, rows:state.rows,
+  ui.mount(panel, {data, scope:id, source:id, sequence:state.candidate.sequence, rows:state.rows, observations:state.observations,
     fetchPdb:offline ? null : fetchComparisonReference,
     entries:entries?.length ? entries : state.rows,
     load:entry => offline ? offlineStructure(entry) : api(

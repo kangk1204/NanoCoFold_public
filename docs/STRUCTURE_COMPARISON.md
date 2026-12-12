@@ -21,6 +21,7 @@
 | 접촉 회복률과 DockQ | 표적과 VHH의 동일성이 확인될 때만 계산합니다. 접촉 회복률은 참조 잔기 쌍 중 예측에서 다시 나타난 비율입니다. |
 | CDR 쌍 비율 | 전체 접촉 잔기 쌍 중 CDR과 접촉한 쌍의 비율입니다. 표면적 비율과 단위가 다릅니다. |
 | 같은 서열의 예측 간 차이 | 같은 표적과 VHH를 다른 엔진 또는 Seed로 예측했을 때의 차이입니다. Seed는 예측에 쓰는 난수의 시작값입니다. |
+| 설정값 | 실행 설정에만 남은 Seed입니다. 비교 JSON에는 configuredSeed에 저장하며 모델에서 확인한 seed는 비워 둡니다. |
 | 미평가 | 필요한 좌표·체인·CDR 기록·막 방향 중 해당 정보가 없거나 대응이 불분명합니다. |
 | ◆ | 같은 참조에 대해 지표별로 가장 가까운 값입니다. 모델을 새로 선별하거나 순위를 바꾸지 않습니다. |
 
@@ -29,6 +30,8 @@
 Open **Results**, select a candidate and expand **Compare structures**. Click **Compare saved structures** to compare predictions of the same target and VHH within that result. Optionally select one or more local PDB/mmCIF files or look up a PDB ID online. Choose the reference chains when a sequence occurs more than once. Click **Compare saved structures** again and then **Overlay in 3D**. Select up to four predictions. Export a high-resolution PNG, a two-sheet Excel workbook or the assessment JSON.
 
 The optional input panel exports a local settings file that includes the selected reference coordinates. Open that file in Results to apply it. Only an explicit PDB lookup sends the ID to RCSB. An offline report reads local files only. After upgrading, export a new copy of older reports to use the comparison panel.
+
+A “Configured” Seed comes from the run settings. In comparison JSON it appears in configuredSeed, with seed left null.
 
 ## 4. Calculation details
 

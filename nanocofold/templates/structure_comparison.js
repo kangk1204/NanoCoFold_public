@@ -75,7 +75,8 @@
     return t(...(messages[key]||['좌표와 파일 형식을 확인하세요.','Check coordinates and file format.']));
   }
   const na=()=>t('미평가','Not assessed');
-  const modelLabel=m=>({chai1:'Chai-1',boltz2:'Boltz-2',opendde:'OpenDDE',colabfold:'ColabFold'}[m.engine]||m.engine||'—')+' · '+(m.seed??'—');
+  const seedLabel=m=>m.configuredSeed!=null?t('설정값 ','Configured ')+m.configuredSeed:m.seed;
+  const modelLabel=m=>({chai1:'Chai-1',boltz2:'Boltz-2',opendde:'OpenDDE',colabfold:'ColabFold'}[m.engine]||m.engine||'—')+' · '+(seedLabel(m)??'—');
   const display=v=>v==null?na():Array.isArray(v)?(v.join(', ')||t('없음','None')):typeof v==='number'&&!Number.isInteger(v)?v.toFixed(3):String(v);
   const metrics=()=>({
     siteRecovery:t('표적 접촉 위치 회복률','Target footprint recovery'),siteShared:t('공통 접촉 위치 수','Shared positions'),siteNative:t('참조 접촉 위치 수','Reference positions'),sitePartner:t('참조 상대 체인','Reference partner'),
@@ -118,7 +119,7 @@
     const wb=new globalThis.NanoCoFoldWorkbook(),str=v=>v==null?na():Array.isArray(v)?display(v):v;
     const m=metrics(),k=[...refKeys,...tmKeys],j=[...modelKeys,...zoneKeys];
     const modelColumns=[t('후보','Candidate'),t('엔진','Engine'),'Seed',t('관측 ID','Observation ID')];
-    const identity=x=>[x.candidate,x.engine,x.seed,x.observation];
+    const identity=x=>[x.candidate,x.engine,seedLabel(x),x.observation];
     const compare=wb.addSheet(t('참조 비교','Reference'),[...modelColumns,t('참조','Reference'),t('범위','Scope'),t('표적 체인','Target chain'),t('VHH 체인','VHH chain'),...k.map(x=>m[x]),'SHA-256',t('참조 SHA-256','Reference SHA-256')]);
     for(const r of d.comparisons){
       const x=d.models[r.prediction];
@@ -258,7 +259,7 @@
     const d=result.checkpoint,labels=metrics(),tm=d.settings.kind==='membrane';
     const heading=s=>host.append(node('h4',s)),p=s=>host.append(node('p',s));
     const eng=t('엔진 · Seed','Engine · Seed');
-    if(d.models.some(x=>x.engine==null||x.seed==null))p(t('— 표시는 엔진 또는 Seed 기록이 없다는 의미입니다.','A dash marks unrecorded engine or Seed information.'));
+    if(d.models.some(x=>x.engine==null||seedLabel(x)==null))p(t('— 표시는 엔진 또는 Seed 기록이 없다는 의미입니다.','A dash marks unrecorded engine or Seed information.'));
     const dl=button(t('비교 Excel','Comparison Excel'),async()=>{
       dl.disabled=true;
       try{const blob=await workbook(d);if(!signal.aborted)save('structure_comparison.xlsx',blob);}
@@ -473,7 +474,7 @@
               const data=await config.load(entry);
               return {...data,sequence:config.rows.find(r=>r.candidate_id===entry.candidate_id)?.sequence};
             }}))];
-            const out=await S.run({inputs,references:form.refs,settings:settings(),source:config.source,signal:ac.signal,
+            const out=await S.run({inputs,observations:config.observations||[],references:form.refs,settings:settings(),source:config.source,signal:ac.signal,
               progress:(n,total)=>{if(!ac.signal.aborted)status.textContent=t('비교 중 ','Comparing ')+n+' / '+total;}});
             if(ac.signal.aborted||!alive)return;
             output=out;status.textContent='';

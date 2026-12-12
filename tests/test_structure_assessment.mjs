@@ -103,3 +103,20 @@ test('CA-only traces never imply absence of atom contacts',()=>{
   assert.equal(S.compare(m,ref()).fnat,null);
   assert.equal(S.pose(m,model).jaccard,null);
 });
+
+test('a settings-only Seed does not become a recorded model Seed on a saved structure',async()=>{
+  const first={...data(),seed:42,observation_id:null}, obs={...first,observation_id:'original:7'};
+  const rows=[{...obs,candidate_id:'other',seed_source:'raw_model'},{...obs,seed_source:'config'}];
+  const {checkpoint:d}=await S.run({inputs:[first,obs],observations:rows});
+  assert.equal(d.models.length,1);
+  assert.equal(d.models[0].seed,null);
+  assert.equal(d.models[0].configuredSeed,42);
+  assert.equal(d.models[0].seedSource,'config');
+  const actual=await S.run({inputs:[{...obs,seed:0}],observations:[{...obs,seed_source:'raw_model',seed:0}]});
+  assert.equal(actual.checkpoint.models[0].seed,0);
+  assert.equal(actual.checkpoint.models[0].seedSource,'raw_model');
+  assert.equal(actual.checkpoint.models[0].configuredSeed,null);
+  const different=await S.run({inputs:[obs],observations:[{...obs,seed_source:'config',observation_id:'different'}]});
+  assert.equal(different.checkpoint.models[0].seed,42);
+  await assert.rejects(S.run({inputs:[obs],observations:[{...obs,seed:43,seed_source:'manifest'}]}),/identity/);
+});

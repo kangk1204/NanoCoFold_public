@@ -367,7 +367,27 @@
       keys.add(key);return true;
     });
   }
-  async function run({inputs,references=[],settings={},source=null,signal,progress=()=>{}}) {
+  // Older exports copied the configured value into the structure, without
+  // its source. Recover provenance only from the very same observation.
+  function seedInfo(d,observations) {
+    const same=observations.filter(r=>r.candidate_id===d.candidate_id);
+    const engine=x=>x==='boltz'?'boltz2':x;
+    const matches=d.observation_id?same.filter(r=>r.observation_id===d.observation_id)
+      :same.filter(r=>engine(r.engine||r.predictor_engine)===engine(d.engine||d.predictor_engine)
+        && r.seed!=null && String(r.seed)===String(d.seed));
+    const record=matches.length===1?matches[0]:null;
+    if(d.observation_id&&record) {
+      const expected=engine(record.engine||record.predictor_engine),actual=engine(d.engine||d.predictor_engine);
+      check(!expected||!actual||expected===actual,'identity');
+      check(record.seed==null||record.seed===''||d.seed==null||d.seed===''||String(record.seed)===String(d.seed),'identity');
+    }
+    const source=record?.seed_source||d.seed_source||
+      (matches.length&&matches.every(r=>r.seed_source==='config')?'config':null);
+    const value=d.seed==null||d.seed===''?record?.seed:d.seed;
+    const seed=value==null||value===''?null:value;
+    return {seed:source==='config'?null:seed,configuredSeed:source==='config'?seed:null,seedSource:source};
+  }
+  async function run({inputs,observations=[],references=[],settings={},source=null,signal,progress=()=>{}}) {
     const models=[],refs=[],comparisons=[],poses=[],errors=[],seen=new Set();
     const pause=async()=>{signal?.throwIfAborted();await new Promise(resolve=>setTimeout(resolve,0));signal?.throwIfAborted();};
     const aliases=new Map();
@@ -384,14 +404,14 @@
         if(seen.has(identity))throw Error('conflict');
         const m=model(d,settings);
         if(models.length)check(models[0].target.sequence===m.target.sequence && models[0].binder?.sequence===m.binder?.sequence,'sequence');
-        const info={candidate:d.candidate_id,observation:d.observation_id??null,engine:d.engine||d.predictor_engine||null,seed:d.seed??null,
+        const info={candidate:d.candidate_id,observation:d.observation_id??null,engine:d.engine||d.predictor_engine||null,...seedInfo(d,observations),
           targetChain:m.target.id,binderChain:m.binder?.id??null,sha256:hash,rawSha256:d.raw_content?await sha(d.raw_content):null,
           frame:'display',targetSha256:await sha(m.target.sequence),binderSha256:m.binder?await sha(m.binder.sequence):null,
           cdrSource:d.cdr?.source||null,cdrLabels:m.cdr?[...m.cdr]:null,...m.diagnostics};
         seen.add(identity+hash);seen.add(identity);
         // A representative and a recorded observation may point at the
         // same stored asset. Keep each real observation and count it once.
-        const aliasKey=JSON.stringify([info.candidate,info.engine,info.seed,hash]);
+        const aliasKey=JSON.stringify([info.candidate,info.engine,info.seed??info.configuredSeed,hash]);
         const slot=aliases.get(aliasKey);
         if(slot!=null) {
           const prev=checkpoint.models[slot];
