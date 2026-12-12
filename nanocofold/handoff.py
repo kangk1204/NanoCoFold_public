@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -129,6 +130,13 @@ def write_synthesis_sheet(selected: pd.DataFrame, cfg: dict, out_dir: Path, sequ
     return {"csv": str(csv_path), "xlsx": str(xlsx_path) if xlsx_path else None, "n_candidates": len(sheet)}
 
 
+def _pymol_chain_id(value, label: str) -> str:
+    text = str(value or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9]", text):
+        raise ValueError(f"PyMOL chain {label} must be a single alphanumeric identifier: {value!r}")
+    return text
+
+
 def write_pymol_session_script(
     top_structures: list[tuple[str, str, str]],
     out_path: Path,
@@ -156,9 +164,10 @@ def write_pymol_session_script(
         "bg_color white",
         "hide everything",
     ]
+    target_chain = _pymol_chain_id(target_chain, "target")
     used_names = set()
     for index, (candidate_id, path, binder_chain) in enumerate(top_structures):
-        import re
+        binder_chain = _pymol_chain_id(binder_chain, "binder")
         import hashlib
         # Keep the original scientific identifier in the mapping. PyMOL's
         # command namespace has a narrower grammar than accepted FASTA IDs.

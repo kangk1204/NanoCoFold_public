@@ -106,7 +106,8 @@ def validate_protocol(cfg, allow_public_msa):
             or cfg_get(cfg, "screen.colabfold.num_models", 1) != 1 or cfg_get(cfg, "screen.colabfold.num_seeds", 1) != 1
             or cfg_get(cfg, "screen.num_diffn_samples", 1) != 1
             or cfg_get(cfg, "score.boltz2_diffusion_samples", 1) != 1
-            or cfg_get(cfg, "design.mpnn.seqs_per_struct", 1) != 1):
+            or cfg_get(cfg, "design.mpnn.seqs_per_struct", 1) != 1
+            or cfg_get(cfg, "design.boltzgen.inverse_fold_num_sequences", 1) != 1):
         raise ValueError("Protocol requires unrestrained single-observation evaluation with identical gates")
 
 

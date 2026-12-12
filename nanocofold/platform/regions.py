@@ -94,8 +94,11 @@ def apply_regions(folder: Path, cfg: dict, review: dict, payload: dict):
                                    target_sha256=sha256(pdb))
     cfg["target"]["sequence"] = sequence[start - 1:end]
     if entries:
-        kind = "seq" if predicted or cfg["input_review"].get("preparation") == "fasta_prediction" else "pdb"
-        cfg["target"]["hotspots"] = [f"A:{kind}{e['number'] - start + 1}" for e in entries]
+        default_kind = "seq" if predicted or cfg["input_review"].get("preparation") == "fasta_prediction" else "pdb"
+        cfg["target"]["hotspots"] = [
+            f"A:{(e.get('kind') or default_kind)}{e['number'] - start + 1}"
+            for e in entries
+        ]
     mask = sorted(p - start + 1 for p in excluded)
     cfg.setdefault("hotspots", {}).setdefault("auto", {})["exclude_positions"] = mask
     region = {"start": start, "end": end, "original_length": length,

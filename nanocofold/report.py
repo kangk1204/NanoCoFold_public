@@ -545,8 +545,8 @@ def generate_report(
             viewer_script = _viewer_script(out_path.parent, cfg)
     warnings = list(context.get("warnings") or [])
     warnings.extend(score_complex.iptm_missing_warnings(all_scored_rows))
-    hotspots_df = _safe_read_csv(run_dir / "01_target" / "hotspot_table.csv", warnings)
-    hotspot_sets_df = _safe_read_csv(run_dir / "01_target" / "hotspot_sets.csv", warnings)
+    hotspots_df = _safe_read_csv(run_dir / "01_target" / "hotspot_table.csv", warnings, root=run_dir)
+    hotspot_sets_df = _safe_read_csv(run_dir / "01_target" / "hotspot_sets.csv", warnings, root=run_dir)
     recorded_cfg = {}
     recorded_config_path = run_dir / "run_config.yaml"
     if recorded_config_path.is_file():
@@ -638,6 +638,8 @@ def generate_report(
         "selected_site_residue_total": len({str(value) for value in context.get("hotspots", [])})
                                        if isinstance(context.get("hotspots"), (list, tuple)) else None,
         "hotspot_set_rows": _frame_records(hotspot_sets_df, limit=100),
+        "hotspot_set_total": int(len(hotspot_sets_df)),
+        "hotspot_set_omitted": max(0, int(len(hotspot_sets_df)) - 100),
         "mock_zero_selection": cfg_get(recorded_cfg or cfg, "run.mock") is True
                                and selected is not None and selected_total == 0,
         "mock_cdr_unassessed": sum(row.get("model_record", True) is True and
@@ -724,7 +726,13 @@ def _threshold_check_rows(rows: list[dict], recorded_cfg: dict) -> list[dict]:
     return to_native(result)
 
 
-def _safe_read_csv(path: Path, issues: list[str] | None = None) -> pd.DataFrame:
+def _safe_read_csv(path: Path, issues: list[str] | None = None, *, root: Path | None = None) -> pd.DataFrame:
+    if root is not None:
+        root = Path(root).resolve()
+        if path.is_symlink() or (path.exists() and not path.resolve().is_relative_to(root)):
+            if issues is not None:
+                issues.append(f"{path.name}이 실행 폴더 밖을 가리키거나 심볼릭 링크입니다. 원본 파일을 확인하세요.")
+            return pd.DataFrame()
     if path.exists():
         try:
             with path.open(encoding="utf-8-sig", newline="") as handle:
@@ -772,7 +780,10 @@ def _viewer_structures(
         cif_path = row.get("cif_path")
         candidate_id = str(row.get("design_id") or row.get("variant_id") or row.get("label") or "candidate")
         if run_dir is not None:
+            root = Path(run_dir).resolve()
             path = resolve_run_artifact(run_dir, cif_path)
+            if path is None or path.is_symlink() or not path.resolve().is_relative_to(root):
+                continue
         elif isinstance(cif_path, (str, Path)) and cif_path:
             path = Path(str(cif_path))
         else:

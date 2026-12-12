@@ -41,6 +41,8 @@ def start(root=ROOT, arguments=None, *, call=subprocess.call):
         if not isinstance(state, dict) or state.get("status") != "complete":
             raise ValueError("업데이트가 완료되지 않았습니다. bash update.sh를 다시 실행하세요. / Update is incomplete; rerun bash update.sh.")
         environment = dict(os.environ, NANOCOFOLD_ROOT=str(workspace))
+        # An old checkout on PYTHONPATH must not shadow the installed package.
+        environment.pop("PYTHONPATH", None)
         uv_binary = Path(receipt.get("uv_path") or root / ".nanocofold/bootstrap/bin/uv")
         if uv_binary.is_absolute() and uv_binary.is_file():
             environment["PATH"] = str(uv_binary.parent) + os.pathsep + environment.get("PATH", "")

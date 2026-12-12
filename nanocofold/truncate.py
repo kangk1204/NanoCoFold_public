@@ -124,16 +124,30 @@ def truncate_target(
 
 
 def _split_segments(residues: list, max_gap: int = 2) -> list[list]:
+    """Split only at author-number reversal or a real spatial chain break.
+
+    Author numbering can jump for a continuous construct (domain numbering,
+    tags, crystallization gaps). A numbering gap alone must not discard a
+    structurally continuous segment.
+    """
     segments: list[list] = []
     current: list = []
-    previous_number: int | None = None
+    previous = None
     for res in residues:
         number = int(res.id[1])
-        if previous_number is not None and (number < previous_number or number - previous_number > max_gap):
+        split = False
+        if previous is not None:
+            previous_number = int(previous.id[1])
+            if number < previous_number:
+                split = True
+            elif number - previous_number > max_gap:
+                left, right = pdb_io.ca_coord(previous), pdb_io.ca_coord(res)
+                split = left is None or right is None or float(np.linalg.norm(left - right)) > 5.0
+        if split:
             segments.append(current)
             current = []
         current.append(res)
-        previous_number = number
+        previous = res
     if current:
         segments.append(current)
     return segments

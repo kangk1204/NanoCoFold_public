@@ -147,6 +147,12 @@ def predict_complexes(
     engine = engine or str(cfg_get(cfg, "screen.engine", "chai1"))
     if engine not in {"chai1", "boltz2", "colabfold", "opendde"}:
         raise ValueError(f"지원하지 않는 예측 엔진: {engine}")
+    if engine == "chai1" and bool(cfg_get(cfg, "screen.binder_msa", False)):
+        raise ValueError(
+            "Chai-1 local MSA는 target chain만 변환하며 binder MSA를 사용하지 않습니다. "
+            "screen.binder_msa=true를 끄거나 Boltz-2를 사용하세요. "
+            "binder MSA가 적용된 것처럼 기록하지 않습니다."
+        )
     if engine == "colabfold":
         from .colabfold import predict
         return predict(cfg, work_dir, target_info, candidates, mock=mock, dry_run=dry_run,
@@ -230,6 +236,8 @@ def predict_complexes(
                     "pred_dir": str((candidate_dir / "chai_out").resolve()),
                     "engine": "chai1",
                     "msa_used": msa_used or "chai1_single",
+                    "msa_scope": ("target_only_local" if str(cfg_get(cfg, "screen.msa_mode", "single")).lower() == "local"
+                                  else "engine_native"),
                     "target_chain": "A",
                     "binder_chain": binder_letter,
                     "aux_chains": ";".join(f"{name}:{letter}" for name, letter in aux_pairs),

@@ -36,9 +36,18 @@ def validate_handoff(run_dir: Path) -> dict:
     saved run config plus the generated synthesis plate list and returns a
     structured report that callers can decide to block on.
     """
-    run_dir = Path(run_dir)
+    run_dir = Path(run_dir).resolve()
     errors: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
+    # Gate inputs are run-owned artifacts. Reject symlinks and paths that
+    # resolve outside this run before any YAML/CSV/JSON reader follows them.
+    for relative in ("run_config.yaml", "05_final/synthesis_plate_list.csv",
+                     "05_final/controls.csv", "05_final/candidate_review.csv",
+                     "06_specificity/status.json"):
+        artifact = run_dir / relative
+        if artifact.is_symlink() or (artifact.exists() and not artifact.resolve().is_relative_to(run_dir)):
+            _add(errors, "unsafe_artifact_path",
+                 f"Handoff artifact must remain inside the run folder and must not be a symlink: {relative}")
     details: dict[str, Any] = {
         "run_dir": str(run_dir),
         "config_path": str(run_dir / "run_config.yaml"),
@@ -99,7 +108,8 @@ def _load_synthesis(path: Path, errors: list[dict[str, Any]]) -> pd.DataFrame | 
         _add(errors, "missing_synthesis_csv", f"Missing synthesis plate list: {path}")
         return None
     try:
-        return pd.read_csv(path, dtype={"design_id": str, "variant_id": str, "sequence_sha256": str})
+        return pd.read_csv(path, keep_default_na=False,
+                           dtype={"design_id": str, "variant_id": str, "sequence_sha256": str})
     except Exception as exc:  # noqa: BLE001
         _add(errors, "invalid_synthesis_csv", f"Could not read synthesis plate list: {exc}")
         return None
@@ -416,6 +426,9 @@ def _antigen_tags_untouched(cfg: dict) -> bool:
 
 def _validate_antigen_construct_tags(cfg: dict, errors: list[dict[str, Any]], required: bool = False) -> None:
     constructs = cfg_get(cfg, "specificity.antigen_constructs", {}) or {}
+    if not isinstance(constructs, dict):
+        _add(errors, "invalid_antigen_constructs", "specificity.antigen_constructs must be an object.")
+        return
     if not constructs:
         if required:
             _add(errors, "missing_antigen_constructs", "specificity.antigen_constructs must define full/cleaved n_tag and c_tag.")
@@ -497,6 +510,9 @@ def _validate_specificity_status(run_dir: Path, specificity_enabled: bool, error
     except Exception as exc:  # noqa: BLE001
         _add(errors, "invalid_specificity_status", f"Could not read specificity status.json: {exc}")
         return
+    if not isinstance(status, dict):
+        _add(errors, "invalid_specificity_status", "specificity status.json must be an object.")
+        return
     if status.get("status") != "complete":
         _add(errors, "specificity_status_not_complete", f"specificity campaign status must be complete, found {status.get('status')!r}.")
     if status.get("biological_validation") != "not_performed":
@@ -517,7 +533,8 @@ def _load_candidate_reviews(
         return {}
     try:
         # index_col=False: 칸이 밀려 design_id 가 첫 열에서 사라진 채 승인으로 읽히지 않게 한다.
-        reviews = pd.read_csv(review_path, index_col=False, dtype={"design_id": str, "sequence_sha256": str})
+        reviews = pd.read_csv(review_path, keep_default_na=False, index_col=False,
+                              dtype={"design_id": str, "sequence_sha256": str})
     except Exception as exc:  # noqa: BLE001
         _add(errors, "invalid_candidate_review", f"Could not read candidate_review.csv: {exc}")
         return {}

@@ -21,7 +21,8 @@ from .regions import apply_regions
 
 AA = set("ACDEFGHIKLMNPQRSTVWY")
 INPUT_PATHS = ("target.pdb", "target.fasta", "screen.vhh_fasta", "mature.wt_fasta", "mature.wt_structure",
-               "complex.reference_path", "input_review.reference_path", "input_review.reference_structure_path")
+               "complex.reference_path", "input_review.reference_path", "input_review.reference_structure_path",
+               "specificity.cleaved_pdb")
 RUNTIME_PATHS = (
     "design.env", "design.framework", "design.boltzgen.env", "design.boltzgen.cache_dir", "design.boltzgen.scaffold",
     "screen.env", "screen.boltz2_env", "screen.chai1.env", "screen.chai1.msa_directory",

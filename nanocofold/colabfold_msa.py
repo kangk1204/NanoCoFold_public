@@ -430,9 +430,10 @@ def _unique_chains(chains):
 def read_multimer(path, chains, *, expected_sha256=None, max_sequences=2048):
     """Validate an explicitly unpaired ColabFold multimer A3M against all chains.
 
-    The first full query and each unpaired block's first query must match. Lower
-    case insertions do not consume aligned columns. Paired homologs require a
-    different policy and are deliberately rejected by this unpaired interface.
+    Both NanoCoFold's concatenated-query A3M and ColabFold 1.6.3's per-chain
+    padded block output are accepted. Each unpaired block's first query must
+    match its actual chain. Lower case insertions do not consume aligned
+    columns. Paired homologs require a different policy and are rejected.
     """
     sequences, cardinality = _unique_chains(chains)
     if len(chains) > 25 or sum(map(len, chains.values())) > 2000:
@@ -444,10 +445,10 @@ def read_multimer(path, chains, *, expected_sha256=None, max_sequences=2048):
     lengths = [len(sequence) for sequence in sequences]
     if meta != (lengths, cardinality):
         raise ValueError("Multimer A3M chain lengths/cardinalities/order differ from input")
-    if rows[0][1] != "".join(sequences):
-        raise ValueError("Multimer A3M first query differs from actual chains")
+    # With one unique sequence the first query is also the first block header.
+    concatenated_query = len(sequences) > 1 and rows[0][1] == "".join(sequences)
     blocks = [[] for _ in sequences]
-    for header, row in rows[1:]:
+    for header, row in (rows[1:] if concatenated_query else rows):
         aligned = _aligned(row)
         if len(aligned) != sum(lengths):
             raise ValueError("Multimer A3M aligned row width differs from chain lengths")

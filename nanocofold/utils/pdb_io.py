@@ -12,7 +12,10 @@ from Bio.PDB.Residue import Residue
 
 from .seq import AA3TO1
 
-STANDARD_AA = set(AA3TO1)
+# Only the 20 canonical ATOM residues are treated as standard polymer.
+# MSE/SEC/PYL and HETATM residues must be reviewed explicitly instead of
+# being silently rewritten (MSE->M, SEC->C, PYL->K) for coordinates.
+STANDARD_AA = frozenset(set(AA3TO1) - {"MSE", "SEC", "PYL"})
 
 # Standard side-chain charge states only. Neutral Asn/Gln amides and His
 # (whose protonation is not specified by these structures) are not ions.
@@ -64,7 +67,10 @@ def chain_ids(structure: Structure) -> list[str]:
 
 
 def is_standard_residue(res: Residue) -> bool:
-    return res.id[0] != "W" and res.resname in STANDARD_AA
+    # HETATM standard names are not sufficient evidence that a residue is a
+    # normal polymer residue: modified residues and duplicate HETATM records
+    # must be reviewed rather than merged into the canonical chain.
+    return res.id[0] == " " and res.resname in STANDARD_AA
 
 
 def has_peptide_backbone(res: Residue) -> bool:

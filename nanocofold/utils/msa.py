@@ -68,6 +68,20 @@ def _digest(path):
     return value.hexdigest()
 
 
+def _tool_path(value) -> Path | None:
+    """Resolve a configured tool against the project root, not the caller CWD."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    path = Path(text).expanduser()
+    if not path.is_absolute() and (PROJECT_ROOT / path).is_file():
+        path = PROJECT_ROOT / path
+    if path.is_file():
+        return path.resolve()
+    found = shutil.which(text)
+    return Path(found).resolve() if found else None
+
+
 def _search_identity(sequence, cfg):
     """Search reuse requires a declared DB revision, not merely a query match.
 
@@ -76,9 +90,8 @@ def _search_identity(sequence, cfg):
     """
     backend = cfg["backend"]
     command = str(cfg.get("mmseqs_binary" if backend == "mmseqs" else "colabfold_search") or "")
-    executable = shutil.which(command)
-    if executable is None and Path(command).is_file():
-        executable = str(Path(command).resolve())
+    executable_path = _tool_path(command)
+    executable = str(executable_path) if executable_path else None
     manifest = cfg.get("database_manifest")
     manifest_path = Path(manifest) if manifest else None
     if manifest_path and not manifest_path.is_absolute():
@@ -98,11 +111,13 @@ def _search_identity(sequence, cfg):
 def _search_a3m(sequence, cfg, cache_dir, warnings):
     from .atomic import write_json, write_bytes, check_output
     backend = cfg["backend"]
-    binary = cfg.get("mmseqs_binary" if backend == "mmseqs" else "colabfold_search")
-    if not binary or (backend == "mmseqs" and not Path(str(binary)).is_file() and not shutil.which(str(binary))):
+    binary_value = cfg.get("mmseqs_binary" if backend == "mmseqs" else "colabfold_search")
+    binary_path = _tool_path(binary_value)
+    if binary_path is None:
         warnings.append("structure.msa.mmseqs_binary 가 없어 msa=empty 로 진행합니다 (tools/mmseqs)." if backend == "mmseqs"
                         else "structure.msa.colabfold_search 경로가 지정되지 않아 msa=empty 로 진행합니다.")
         return empty_msa_token(), warnings
+    binary = str(binary_path)
     if not cfg.get("db"):
         warnings.append("structure.msa.db (예: data/msa_db/uniref50_db)가 없어 msa=empty 로 진행합니다." if backend == "mmseqs"
                         else "structure.msa.db(UniRef30)가 지정되지 않아 msa=empty 로 진행합니다.")

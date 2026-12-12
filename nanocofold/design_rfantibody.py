@@ -9,7 +9,7 @@ import pandas as pd
 
 from . import mock as mock_mod
 from . import provenance
-from .config import cfg_get, resolve_path
+from .config import cfg_get, cfg_seed, resolve_path
 from .utils import pdb_io, shell
 
 from .runtime_policy import runtime_policy
@@ -161,18 +161,44 @@ def run_design(cfg: dict, run_dir: Path, target_info: dict, mock: bool = False, 
         write_csv(phase_dir / "design_candidates.csv", candidates)
     info["num_candidates"] = len(candidates)
     info.setdefault("requested_run_seed", cfg_get(cfg, "run.seed"))
-    info.setdefault("seed_control", "not_executed_mock" if mock else "no_explicit_seed_argument_in_pinned_stage_clis")
-    info.setdefault("stage_randomness_control", {
-        "rfdiffusion": {"explicit_seed_argument": False, "deterministic_toggle": bool(cfg_get(cfg, "design.deterministic", False))},
-        "proteinmpnn": {"explicit_seed_argument": False},
-        "rf2": {"explicit_seed_argument": False},
-    })
+    if mock:
+        info["seed_control"] = "not_executed_mock"
+        info["stage_randomness_control"] = {
+            "rfdiffusion": {"explicit_seed_argument": False, "deterministic_toggle": False},
+            "proteinmpnn": {"explicit_seed_argument": False, "deterministic_toggle": False},
+            "rf2": {"explicit_seed_argument": False},
+        }
     info.setdefault("paired_random_state_established", False)
     info["execution_mode"] = "mock_dry_run" if mock and dry_run else "mock" if mock else "dry_run" if dry_run else "real"
     result = {"candidates": candidates, "info": info, "phase_dir": phase_dir}
     if all_candidates is not None:
         result["all_candidates"] = all_candidates
     return result
+
+def rf2_chain_roles(structure, target_sequence: str) -> tuple[str, str]:
+    """Resolve RF2 target/binder roles without accepting a target-only output."""
+    chain_ids = pdb_io.chain_ids(structure)
+    if "H" not in chain_ids:
+        raise ValueError("RF2 추출 결과에 설계 binder chain 'H'가 없습니다. target-only/부분 추출을 후보로 저장하지 않습니다.")
+    binder_chain = "H"
+    if "T" in chain_ids:
+        target_chain = "T"
+    else:
+        other = [chain for chain in chain_ids if chain != binder_chain]
+        if len(other) != 1:
+            raise ValueError("RF2 추출 결과의 target chain을 하나로 결정할 수 없습니다: " + ", ".join(chain_ids))
+        target_chain = other[0]
+    if target_chain == binder_chain:
+        raise ValueError("RF2 target과 binder chain이 같습니다. 부분 추출을 후보로 저장하지 않습니다.")
+    binder_sequence = pdb_io.chain_sequence(pdb_io.get_chain(structure, binder_chain))
+    if not binder_sequence:
+        raise ValueError("추출된 binder chain에 단백질 서열이 없습니다.")
+    if not target_sequence or pdb_io.chain_sequence(pdb_io.get_chain(structure, target_chain)) != target_sequence:
+        raise ValueError("RF2 output target sequence differs from the prepared input.")
+    if binder_sequence == target_sequence:
+        raise ValueError("추출된 binder 서열이 target 서열과 같습니다. 부분 추출을 후보로 저장하지 않습니다.")
+    return target_chain, binder_chain
+
 
 def _run_rfantibody(
     cfg: dict,
@@ -200,6 +226,15 @@ def _run_rfantibody(
     if context is not None:
         target_pdb = Path(context["structure"])
         hotspots = context["hotspots"]
+    elif not dry_run:
+        # Cropped inputs can have internal gaps relative to the original FASTA.
+        prepared = pdb_io.load_structure(target_pdb)
+        sequences = {chain.id: pdb_io.chain_sequence(chain) for chain in next(prepared.get_models(), [])}
+        primary = target_info.get("chain_id")
+        protein_inputs = [seq for chain, seq in sequences.items() if seq and (primary is None or chain == primary)]
+        if len(protein_inputs) != 1:
+            raise ValueError("RF2 requires one identifiable prepared target protein chain.")
+        prepared_sequence = protein_inputs[0]
     loops = str(cfg_get(cfg, "design.loops", "H1:7,H2:6,H3:5-13"))
     chunk_size = max(1, int(cfg_get(cfg, "design.chunk_size", 200)))
     seqs_per_struct = int(cfg_get(cfg, "design.mpnn.seqs_per_struct", 4))
@@ -255,7 +290,8 @@ def _run_rfantibody(
     if _run_stage(
         env,
         [str(proteinmpnn), "-q", str(combined_quiver), "--output-quiver", str(design_quiver),
-         "-n", str(seqs_per_struct), "-t", str(temperature)],
+         "-n", str(seqs_per_struct), "-t", str(temperature),
+         *(["--deterministic"] if deterministic else [])],
         name="proteinmpnn", phase_dir=phase_dir, inputs=[combined_quiver], output=design_quiver,
         env_vars=env_vars, log_path=_log_path(phase_dir, "proteinmpnn.log", dry_run),
         resume=resume, dry_run=dry_run,
@@ -263,7 +299,8 @@ def _run_rfantibody(
         resumed_stages.append("proteinmpnn")
     if _run_stage(
         env,
-        [str(rf2), "-q", str(design_quiver), "--output-quiver", str(predictions_quiver), "-r", str(recycles)],
+        [str(rf2), "-q", str(design_quiver), "--output-quiver", str(predictions_quiver), "-r", str(recycles),
+         "-s", str(cfg_seed(cfg, "run.seed"))],
         name="rf2", phase_dir=phase_dir, inputs=[design_quiver], output=predictions_quiver,
         env_vars=env_vars, log_path=_log_path(phase_dir, "rf2.log", dry_run),
         resume=resume, dry_run=dry_run,
@@ -339,21 +376,20 @@ def _run_rfantibody(
             if restored:
                 pdb_path = Path(restored["pred_dir"])
                 target_chain, binder_chain = restored["target_chain"], restored["binder_chain"]
-        if pdb_path.exists():
+        verified_pdb = None
+        if pdb_path.exists() and (context is None or restored is not None):
             try:
                 structure = pdb_io.load_structure(pdb_path)
-                chain_ids = pdb_io.chain_ids(structure)
                 if context is None:
-                    target_chain = "T" if "T" in chain_ids else chain_ids[-1]
-                    binder_chain = "H" if "H" in chain_ids else chain_ids[0]
+                    target_chain, binder_chain = rf2_chain_roles(structure, prepared_sequence)
                 binder_seq = pdb_io.chain_sequence(pdb_io.get_chain(structure, binder_chain))
-                if binder_seq:
-                    sequence = binder_seq
-                else:
-                    extraction_warnings.append(f"{design_id}: extracted binder chain has no protein sequence")
+                if not binder_seq:
+                    raise ValueError("추출된 binder chain에 단백질 서열이 없습니다.")
+                sequence = binder_seq
+                verified_pdb = str(pdb_path)
             except Exception as exc:  # noqa: BLE001
                 extraction_warnings.append(f"{design_id}: 추출 PDB 파싱 실패 ({exc})")
-        else:
+        elif not pdb_path.exists():
             extraction_warnings.append(f"{design_id}: 추출 PDB가 없습니다 ({pdb_path.name})")
         rows.append({
             "design_id": design_id,
@@ -363,9 +399,11 @@ def _run_rfantibody(
             "rmsd": row.get("rmsd", float("nan")),
             "rf2_pae_scope": row.get("rf2_pae_scope", "unknown"),
             "rf2_plddt_scale": row.get("rf2_plddt_scale", "unknown"),
+            "rf2_plddt_source_scale": row.get("rf2_plddt_source_scale", "unknown"),
+            "rf2_plddt_source_column": row.get("rf2_plddt_source_column"),
             "rf2_rmsd_scope": row.get("rf2_rmsd_scope", "unknown"),
             "rf2_native_metrics": row.get("rf2_native_metrics", "{}"),
-            "pred_dir": str(pdb_path) if pdb_path.exists() else None,
+            "pred_dir": verified_pdb,
             "target_chain": target_chain,
             "binder_chain": binder_chain,
             "source": "rfantibody",
@@ -378,7 +416,8 @@ def _run_rfantibody(
     generated = pd.DataFrame(rows, columns=["design_id", "sequence", "rf2_pae", "rf2_plddt", "rmsd", "pred_dir",
                                            "target_chain", "binder_chain", "source", "context_restored",
                                            "tier2_requested", "design_screening_reason", "rf2_pae_scope",
-                                           "rf2_plddt_scale", "rf2_rmsd_scope", "rf2_native_metrics"])
+                                           "rf2_plddt_scale", "rf2_plddt_source_scale", "rf2_plddt_source_column",
+                                           "rf2_rmsd_scope", "rf2_native_metrics"])
     if not dry_run:
         display = generated.copy()
         display["cif_path"] = display["pred_dir"]
@@ -395,11 +434,11 @@ def _run_rfantibody(
     return candidates, {
         "engine": "rfantibody",
         "requested_run_seed": cfg_get(cfg, "run.seed"),
-        "seed_control": "no_explicit_seed_argument_in_pinned_stage_clis",
+        "seed_control": "rf2_seed_explicit_proteinmpnn_deterministic_optional",
         "stage_randomness_control": {
             "rfdiffusion": {"explicit_seed_argument": False, "deterministic_toggle": bool(cfg_get(cfg, "design.deterministic", False))},
-            "proteinmpnn": {"explicit_seed_argument": False},
-            "rf2": {"explicit_seed_argument": False},
+            "proteinmpnn": {"explicit_seed_argument": False, "deterministic_toggle": bool(cfg_get(cfg, "design.deterministic", False))},
+            "rf2": {"explicit_seed_argument": True, "seed": cfg_seed(cfg, "run.seed")},
         },
         "paired_random_state_established": False,
         "env": str(env),
@@ -461,18 +500,38 @@ def _parse_rf2_scorefile(path: Path) -> pd.DataFrame:
     pae_column = next((c for c in ("interaction_pae", "rf2_pae", "pae", "pred_pae") if c in frame), None)
     if pae_column is None:
         pae_column = next((c for c in frame.columns if "pae" in c), None)
-    plddt_column = next((c for c in ("predicted_lddt", "rf2_plddt", "plddt") if c in frame), None)
+    plddt_column = next((c for c in ("predicted_lddt", "pred_lddt", "rf2_plddt", "plddt") if c in frame), None)
     if plddt_column is None:
-        plddt_column = next((c for c in frame.columns if "plddt" in c or "lddt" in c), None)
+        plddt_column = next((c for c in frame.columns if c.endswith("lddt")), None)
     rmsd_column = next((c for c in ("target_aligned_antibody_rmsd", "rmsd") if c in frame), None)
     if rmsd_column is None:
         rmsd_column = next((c for c in frame.columns if "rmsd" in c), None)
 
     result["rf2_pae"] = frame[pae_column].astype(float) if pae_column else float("nan")
-    result["rf2_plddt"] = frame[plddt_column].astype(float) if plddt_column else float("nan")
+    if plddt_column:
+        raw_plddt = frame[plddt_column].astype(float)
+        default_scales = {"predicted_lddt": "0-1", "pred_lddt": "0-1", "plddt": "0-100", "rf2_plddt": "0-100"}
+        default_scale = default_scales.get(plddt_column, "legacy_or_unspecified")
+        scale_column = plddt_column + "_scale"
+        source_scale = (frame[scale_column].fillna(default_scale) if scale_column in frame
+                        else pd.Series(default_scale, index=frame.index))
+        result["rf2_plddt"] = float("nan")
+        result["rf2_plddt_scale"] = "legacy_or_unspecified"
+        for scale, maximum in (("0-1", 1.0), ("0-100", 100.0)):
+            mask = source_scale.eq(scale) & raw_plddt.notna()
+            if not raw_plddt[mask].between(0.0, maximum).all():
+                raise ValueError(f"RF2 {plddt_column} is outside its declared {scale} scale.")
+            result.loc[mask, "rf2_plddt"] = raw_plddt[mask] * (100.0 / maximum)
+            result.loc[mask, "rf2_plddt_scale"] = "0-100"
+        result["rf2_plddt_source_scale"] = source_scale
+        result["rf2_plddt_source_column"] = plddt_column
+    else:
+        result["rf2_plddt"] = float("nan")
+        result["rf2_plddt_scale"] = "legacy_or_unspecified"
+        result["rf2_plddt_source_scale"] = "unavailable"
+        result["rf2_plddt_source_column"] = None
     result["rmsd"] = frame[rmsd_column].astype(float) if rmsd_column else float("nan")
     result["rf2_pae_scope"] = "interaction" if pae_column == "interaction_pae" else "legacy_or_unspecified"
-    result["rf2_plddt_scale"] = "0-1" if plddt_column == "predicted_lddt" else "legacy_or_unspecified"
     result["rf2_rmsd_scope"] = "target_aligned_antibody" if rmsd_column == "target_aligned_antibody_rmsd" else "legacy_or_unspecified"
     result["rf2_native_metrics"] = [json.dumps({key: None if pd.isna(value) else value for key, value in row.items()},
                                                 default=str, sort_keys=True, allow_nan=False)
@@ -521,7 +580,8 @@ def _mock_design(
             "design_id": design_id,
             "sequence": sequence,
             "rf2_pae": round(2.0 + 12.0 * (1.0 - quality), 2),
-            "rf2_plddt": round(0.55 + 0.40 * quality, 3),
+            "rf2_plddt": round(55.0 + 40.0 * quality, 1),
+            "rf2_plddt_scale": "0-100",
             "rmsd": round(4.0 * (1.0 - quality), 2),
             "pred_dir": str(out_dir),
             "source": "mock",

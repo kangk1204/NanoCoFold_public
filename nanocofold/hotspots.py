@@ -104,7 +104,12 @@ def hotspot_table(
             index = sequence_index - 1
             if 0 <= index < len(conservation):
                 cons = conservation[index]
-        glycan_dist = _min_distance_to_atoms(pdb_io.ca_coord(res), glycan_atoms) if glycan_atoms.size else float("nan")
+        if glycan_atoms.size:
+            heavy = [atom.get_coord() for atom in pdb_io.iter_heavy_atoms(res)]
+            glycan_dist = min((_min_distance_to_atoms(coord, glycan_atoms) for coord in heavy),
+                              default=float("nan"))
+        else:
+            glycan_dist = float("nan")
         rows.append({
             "label": label,
             "seq_position": sequence_index,

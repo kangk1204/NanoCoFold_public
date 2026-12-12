@@ -109,6 +109,14 @@ def prepare_context(target_info: dict, output_dir: Path, *, dry_run=False) -> di
     are their 1-based list positions. No sequence alignment or residue inference is used.
     """
     source = Path(target_info["structure"])
+    # A truncated prepared target cannot preserve exact full-chain context.
+    # When partners are declared, build the RF context from the preserved raw
+    # full-length coordinates instead of rejecting the documented path.
+    raw = target_info.get("raw_structure")
+    if target_info.get("aux_chains") and raw:
+        raw_path = Path(raw)
+        if raw_path.is_file():
+            source = raw_path
     model = _load_model(source, allow_empty=True)
     chains = [] if model is None else [
         chain for chain in model if any(

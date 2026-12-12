@@ -136,24 +136,39 @@ def _cdr_ranges(cfg: dict, sequence: str, phase: Path) -> dict:
     return validated
 
 
+def _target_partners(structure, primary: str, target: dict) -> list[str]:
+    chains = {chain.id: pdb_io.chain_sequence(chain) for chain in next(structure.get_models(), ())}
+    partners = target.get("aux_chain_ids")
+    if partners is None:
+        partners = [chain for chain, seq in chains.items() if chain != primary and seq]
+    if primary in partners or len(set(partners)) != len(partners):
+        raise ValueError("BoltzGen partner chain IDs must be distinct from the primary and each other")
+    if primary not in chains or any(chain not in chains for chain in partners):
+        raise ValueError("Prepared target chain selection is absent from its structure")
+    if target.get("sequence") and chains[primary] != target["sequence"]:
+        raise ValueError("Prepared target sequence does not match coordinates; internal gaps cannot be silently removed")
+    if target.get("aux_chains"):
+        expected = sorted(entry["sequence"] for entry in target["aux_chains"])
+        if sorted(chains[chain] for chain in partners) != expected:
+            raise ValueError("Prepared target partner sequences do not match declared partners")
+    return partners
+
+
 def prepare_specification(cfg: dict, phase: Path, target: dict) -> dict:
     structure = target.get("structure")
     if not structure:
         raise ValueError("BoltzGen requires a prepared target structure")
     primary = str(target.get("chain_id") or cfg_get(cfg, "target.chain", "A"))
     source = pdb_io.load_structure(structure)
-    actual = pdb_io.chain_ids(source)
-    partners = target.get("aux_chain_ids")
-    if partners is None:
-        partners = [chain for chain in actual if chain != primary and pdb_io.chain_sequence(pdb_io.get_chain(source, chain))]
-    declared = target.get("aux_chains") or []
-    if declared:
-        expected_partners = sorted(entry["sequence"] for entry in declared)
-        actual_partners = sorted(pdb_io.chain_sequence(pdb_io.get_chain(source, chain)) for chain in partners)
-        if actual_partners != expected_partners:
-            raise ValueError("Prepared target partner sequences do not match declared partners")
-    if primary not in actual or any(chain not in actual for chain in partners):
-        raise ValueError("Prepared target chain selection is absent from its structure")
+    try:
+        partners = _target_partners(source, primary, target)
+    except ValueError:
+        # Truncation may remove part or all of a partner while leaving the primary intact.
+        raw = target.get("raw_structure")
+        if not raw or not Path(raw).is_file() or Path(raw).resolve() == Path(structure).resolve():
+            raise
+        structure = raw
+        partners = _target_partners(pdb_io.load_structure(raw), primary, target)
     chain_pool = [letter for letter in string.ascii_uppercase if letter not in {"T", "H"}]
     if len(partners) > 23:
         raise ValueError("BoltzGen supports at most 24 target chains plus one nanobody")
@@ -179,6 +194,12 @@ def prepare_specification(cfg: dict, phase: Path, target: dict) -> dict:
     hotspot_mode = cfg_get(cfg, "design.hotspot_mode", "none")
     if not isinstance(hotspot_mode, str) or hotspot_mode not in {"none", "specified"}:
         raise ValueError("design.hotspot_mode must be none|specified")
+    explicit_hotspots = cfg_get(cfg, "target.hotspots")
+    if hotspot_mode == "none" and isinstance(explicit_hotspots, list) and explicit_hotspots:
+        raise ValueError(
+            "target.hotspots가 지정되었지만 design.hotspot_mode=none입니다. "
+            "BoltzGen이 hotspot을 조용히 무시하지 않도록 design.hotspot_mode=specified로 설정하세요."
+        )
     if hotspot_mode == "specified":
         explicit = cfg_get(cfg, "target.hotspots")
         if not isinstance(explicit, list) or not explicit:
@@ -347,6 +368,8 @@ def _extract_candidates(phase: Path, contract: dict) -> pd.DataFrame:
 
 
 def run_design(cfg: dict, run_dir: Path, target: dict, mock=False, dry_run=False) -> dict:
+    from .input_review import validate_reviewed_input
+    validate_reviewed_input(cfg, design=True)
     settings(cfg)
     phase = Path(run_dir) / "02_design/boltzgen"
     phase.mkdir(parents=True, exist_ok=True)
