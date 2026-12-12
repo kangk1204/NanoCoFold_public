@@ -136,38 +136,39 @@ def _cdr_ranges(cfg: dict, sequence: str, phase: Path) -> dict:
     return validated
 
 
+def _target_partners(structure, primary: str, target: dict) -> list[str]:
+    chains = {chain.id: pdb_io.chain_sequence(chain) for chain in next(structure.get_models(), ())}
+    partners = target.get("aux_chain_ids")
+    if partners is None:
+        partners = [chain for chain, seq in chains.items() if chain != primary and seq]
+    if primary in partners or len(set(partners)) != len(partners):
+        raise ValueError("BoltzGen partner chain IDs must be distinct from the primary and each other")
+    if primary not in chains or any(chain not in chains for chain in partners):
+        raise ValueError("Prepared target chain selection is absent from its structure")
+    if target.get("sequence") and chains[primary] != target["sequence"]:
+        raise ValueError("Prepared target sequence does not match coordinates; internal gaps cannot be silently removed")
+    if target.get("aux_chains"):
+        expected = sorted(entry["sequence"] for entry in target["aux_chains"])
+        if sorted(chains[chain] for chain in partners) != expected:
+            raise ValueError("Prepared target partner sequences do not match declared partners")
+    return partners
+
+
 def prepare_specification(cfg: dict, phase: Path, target: dict) -> dict:
     structure = target.get("structure")
     if not structure:
         raise ValueError("BoltzGen requires a prepared target structure")
     primary = str(target.get("chain_id") or cfg_get(cfg, "target.chain", "A"))
     source = pdb_io.load_structure(structure)
-    # A truncated prepared target is useful for RFantibody, but BoltzGen
-    # requires coordinates matching the full reviewed target sequence. Use the
-    # preserved raw full-length target instead of failing or silently removing
-    # internal residues.
-    declared_target_sequence = str(target.get("sequence") or "")
-    if declared_target_sequence and primary in pdb_io.chain_ids(source):
-        observed = pdb_io.chain_sequence(pdb_io.get_chain(source, primary))
-        if observed != declared_target_sequence and target.get("raw_structure"):
-            raw_path = Path(str(target["raw_structure"]))
-            if raw_path.is_file():
-                raw_source = pdb_io.load_structure(raw_path)
-                if (primary in pdb_io.chain_ids(raw_source)
-                        and pdb_io.chain_sequence(pdb_io.get_chain(raw_source, primary)) == declared_target_sequence):
-                    structure, source = raw_path, raw_source
-    actual = pdb_io.chain_ids(source)
-    partners = target.get("aux_chain_ids")
-    if partners is None:
-        partners = [chain for chain in actual if chain != primary and pdb_io.chain_sequence(pdb_io.get_chain(source, chain))]
-    declared = target.get("aux_chains") or []
-    if declared:
-        expected_partners = sorted(entry["sequence"] for entry in declared)
-        actual_partners = sorted(pdb_io.chain_sequence(pdb_io.get_chain(source, chain)) for chain in partners)
-        if actual_partners != expected_partners:
-            raise ValueError("Prepared target partner sequences do not match declared partners")
-    if primary not in actual or any(chain not in actual for chain in partners):
-        raise ValueError("Prepared target chain selection is absent from its structure")
+    try:
+        partners = _target_partners(source, primary, target)
+    except ValueError:
+        # Truncation may remove part or all of a partner while leaving the primary intact.
+        raw = target.get("raw_structure")
+        if not raw or not Path(raw).is_file() or Path(raw).resolve() == Path(structure).resolve():
+            raise
+        structure = raw
+        partners = _target_partners(pdb_io.load_structure(raw), primary, target)
     chain_pool = [letter for letter in string.ascii_uppercase if letter not in {"T", "H"}]
     if len(partners) > 23:
         raise ValueError("BoltzGen supports at most 24 target chains plus one nanobody")

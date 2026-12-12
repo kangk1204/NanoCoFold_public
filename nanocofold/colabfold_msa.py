@@ -445,7 +445,8 @@ def read_multimer(path, chains, *, expected_sha256=None, max_sequences=2048):
     lengths = [len(sequence) for sequence in sequences]
     if meta != (lengths, cardinality):
         raise ValueError("Multimer A3M chain lengths/cardinalities/order differ from input")
-    concatenated_query = rows[0][1] == "".join(sequences)
+    # With one unique sequence the first query is also the first block header.
+    concatenated_query = len(sequences) > 1 and rows[0][1] == "".join(sequences)
     blocks = [[] for _ in sequences]
     for header, row in (rows[1:] if concatenated_query else rows):
         aligned = _aligned(row)

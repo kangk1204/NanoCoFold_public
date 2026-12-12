@@ -192,7 +192,9 @@ def rf2_chain_roles(structure, target_sequence: str) -> tuple[str, str]:
     binder_sequence = pdb_io.chain_sequence(pdb_io.get_chain(structure, binder_chain))
     if not binder_sequence:
         raise ValueError("추출된 binder chain에 단백질 서열이 없습니다.")
-    if binder_sequence == str(target_sequence or ""):
+    if not target_sequence or pdb_io.chain_sequence(pdb_io.get_chain(structure, target_chain)) != target_sequence:
+        raise ValueError("RF2 output target sequence differs from the prepared input.")
+    if binder_sequence == target_sequence:
         raise ValueError("추출된 binder 서열이 target 서열과 같습니다. 부분 추출을 후보로 저장하지 않습니다.")
     return target_chain, binder_chain
 
@@ -223,6 +225,15 @@ def _run_rfantibody(
     if context is not None:
         target_pdb = Path(context["structure"])
         hotspots = context["hotspots"]
+    elif not dry_run:
+        # Cropped inputs can have internal gaps relative to the original FASTA.
+        prepared = pdb_io.load_structure(target_pdb)
+        sequences = {chain.id: pdb_io.chain_sequence(chain) for chain in next(prepared.get_models(), [])}
+        primary = target_info.get("chain_id")
+        protein_inputs = [seq for chain, seq in sequences.items() if seq and (primary is None or chain == primary)]
+        if len(protein_inputs) != 1:
+            raise ValueError("RF2 requires one identifiable prepared target protein chain.")
+        prepared_sequence = protein_inputs[0]
     loops = str(cfg_get(cfg, "design.loops", "H1:7,H2:6,H3:5-13"))
     chunk_size = max(1, int(cfg_get(cfg, "design.chunk_size", 200)))
     seqs_per_struct = int(cfg_get(cfg, "design.mpnn.seqs_per_struct", 4))
@@ -364,18 +375,20 @@ def _run_rfantibody(
             if restored:
                 pdb_path = Path(restored["pred_dir"])
                 target_chain, binder_chain = restored["target_chain"], restored["binder_chain"]
-        if pdb_path.exists():
+        verified_pdb = None
+        if pdb_path.exists() and (context is None or restored is not None):
             try:
                 structure = pdb_io.load_structure(pdb_path)
                 if context is None:
-                    target_chain, binder_chain = rf2_chain_roles(structure, str(target_info.get("sequence") or ""))
+                    target_chain, binder_chain = rf2_chain_roles(structure, prepared_sequence)
                 binder_seq = pdb_io.chain_sequence(pdb_io.get_chain(structure, binder_chain))
                 if not binder_seq:
                     raise ValueError("추출된 binder chain에 단백질 서열이 없습니다.")
                 sequence = binder_seq
+                verified_pdb = str(pdb_path)
             except Exception as exc:  # noqa: BLE001
                 extraction_warnings.append(f"{design_id}: 추출 PDB 파싱 실패 ({exc})")
-        else:
+        elif not pdb_path.exists():
             extraction_warnings.append(f"{design_id}: 추출 PDB가 없습니다 ({pdb_path.name})")
         rows.append({
             "design_id": design_id,
@@ -389,7 +402,7 @@ def _run_rfantibody(
             "rf2_plddt_source_column": row.get("rf2_plddt_source_column"),
             "rf2_rmsd_scope": row.get("rf2_rmsd_scope", "unknown"),
             "rf2_native_metrics": row.get("rf2_native_metrics", "{}"),
-            "pred_dir": str(pdb_path) if pdb_path.exists() else None,
+            "pred_dir": verified_pdb,
             "target_chain": target_chain,
             "binder_chain": binder_chain,
             "source": "rfantibody",
@@ -488,7 +501,7 @@ def _parse_rf2_scorefile(path: Path) -> pd.DataFrame:
         pae_column = next((c for c in frame.columns if "pae" in c), None)
     plddt_column = next((c for c in ("predicted_lddt", "pred_lddt", "rf2_plddt", "plddt") if c in frame), None)
     if plddt_column is None:
-        plddt_column = next((c for c in frame.columns if "plddt" in c or "lddt" in c), None)
+        plddt_column = next((c for c in frame.columns if c.endswith("lddt")), None)
     rmsd_column = next((c for c in ("target_aligned_antibody_rmsd", "rmsd") if c in frame), None)
     if rmsd_column is None:
         rmsd_column = next((c for c in frame.columns if "rmsd" in c), None)
@@ -496,10 +509,19 @@ def _parse_rf2_scorefile(path: Path) -> pd.DataFrame:
     result["rf2_pae"] = frame[pae_column].astype(float) if pae_column else float("nan")
     if plddt_column:
         raw_plddt = frame[plddt_column].astype(float)
-        finite = raw_plddt[np.isfinite(raw_plddt)]
-        source_scale = "0-1" if len(finite) and float(finite.max()) <= 1.0 else "0-100"
-        result["rf2_plddt"] = raw_plddt * 100.0 if source_scale == "0-1" else raw_plddt
-        result["rf2_plddt_scale"] = "0-100"
+        default_scales = {"predicted_lddt": "0-1", "pred_lddt": "0-1", "plddt": "0-100", "rf2_plddt": "0-100"}
+        default_scale = default_scales.get(plddt_column, "legacy_or_unspecified")
+        scale_column = plddt_column + "_scale"
+        source_scale = (frame[scale_column].fillna(default_scale) if scale_column in frame
+                        else pd.Series(default_scale, index=frame.index))
+        result["rf2_plddt"] = float("nan")
+        result["rf2_plddt_scale"] = "legacy_or_unspecified"
+        for scale, maximum in (("0-1", 1.0), ("0-100", 100.0)):
+            mask = source_scale.eq(scale) & raw_plddt.notna()
+            if not raw_plddt[mask].between(0.0, maximum).all():
+                raise ValueError(f"RF2 {plddt_column} is outside its declared {scale} scale.")
+            result.loc[mask, "rf2_plddt"] = raw_plddt[mask] * (100.0 / maximum)
+            result.loc[mask, "rf2_plddt_scale"] = "0-100"
         result["rf2_plddt_source_scale"] = source_scale
         result["rf2_plddt_source_column"] = plddt_column
     else:
@@ -557,7 +579,8 @@ def _mock_design(
             "design_id": design_id,
             "sequence": sequence,
             "rf2_pae": round(2.0 + 12.0 * (1.0 - quality), 2),
-            "rf2_plddt": round(0.55 + 0.40 * quality, 3),
+            "rf2_plddt": round(55.0 + 40.0 * quality, 1),
+            "rf2_plddt_scale": "0-100",
             "rmsd": round(4.0 * (1.0 - quality), 2),
             "pred_dir": str(out_dir),
             "source": "mock",
