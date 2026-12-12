@@ -724,12 +724,12 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
 
     @app.get("/assets/{filename}")
     def asset(filename: str):
-        if filename not in {"3dmol-min.js", "plotly.min.js", "molstar.js", "molstar.css", "input-molstar.js", "result-molstar.js", "metric-guide.js", "platform.js", "platform-i18n.js", "platform.css"}:
+        if filename not in {"structure_assessment.js", "comparison-workbook.js", "structure_comparison.js", "3dmol-min.js", "plotly.min.js", "molstar.js", "molstar.css", "input-molstar.js", "result-molstar.js", "metric-guide.js", "platform.js", "platform-i18n.js", "platform.css"}:
             raise FileNotFoundError("없는 자산입니다.")
         # App code and workspace copies can come from different releases.
         # Always serve this installed release's JS/CSS with its HTML template.
         template_assets = Path(__file__).resolve().parents[1] / "templates"
-        if filename in {"metric-guide.js", "platform.js", "platform-i18n.js", "platform.css", "input-molstar.js", "result-molstar.js"}:
+        if filename in {"structure_assessment.js", "comparison-workbook.js", "structure_comparison.js", "metric-guide.js", "platform.js", "platform-i18n.js", "platform.css", "input-molstar.js", "result-molstar.js"}:
             content = (template_assets / filename).read_bytes()
         else:
             from ..report import _resolve_viewer_asset
@@ -739,6 +739,32 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
         # FileResponse's ASGI pathsend bypasses GZip in a real Uvicorn server.
         # Bounded browser assets should use the compressed body path.
         return Response(content, media_type=mimetypes.guess_type(filename)[0])
+
+    @app.get("/api/comparison/reference/{code}")
+    def comparison_reference(code: str):
+        """Explicit ID lookup only. Never include a local file, query or sequence."""
+        import http.client
+
+        code = code.upper()
+        if not re.fullmatch(r"[0-9][A-Z0-9]{3}", code):
+            raise HTTPException(400, "Invalid PDB ID")
+        conn = http.client.HTTPSConnection("files.rcsb.org", timeout=20)
+        limit = 32 * 1024 * 1024
+        try:
+            conn.request("GET", f"/download/{code}.cif")
+            response = conn.getresponse()
+            if response.status != 200:
+                raise HTTPException(502, "Reference unavailable")
+            content = response.read(limit + 1)
+            if len(content) > limit:
+                raise HTTPException(413, "Reference exceeds 32 MiB")
+            if not content.lstrip().lower().startswith(b"data_"):
+                raise HTTPException(502, "Invalid reference")
+            return Response(content=content, media_type="text/plain")
+        except (OSError, http.client.HTTPException) as exc:
+            raise HTTPException(502, "Reference unavailable") from exc
+        finally:
+            conn.close()
 
     @app.get("/api/session")
     def session(request: Request):

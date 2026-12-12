@@ -2362,7 +2362,27 @@ function showVhhSequence(row) {
     saveBlob(new Blob([`>${header}\n${sequence}\n`], {type:"text/plain;charset=utf-8"}), "VHH-" + filename + ".fasta");
   };
 }
+async function fetchComparisonReference(code) {
+  const response = await fetch("/api/comparison/reference/" + encodeURIComponent(code), {
+    headers: {"X-Platform-Token": window.PLATFORM_TOKEN},
+  });
+  if (!response.ok) throw Error("pdb");
+  return response.text();
+}
+function attachComparison(data) {
+  const panel = $("comparison-panel"), ui = window.NanoCoFoldComparison;
+  if (!ui || !panel || !data?.content || !data.target_chain) return;
+  const id = state.result.id, entries = offline ? window.NANOCOFOLD_OFFLINE.structures : state.observations;
+  ui.mount(panel, {data, scope:id, source:id, sequence:state.candidate.sequence, rows:state.rows,
+    fetchPdb:offline ? null : fetchComparisonReference,
+    entries:entries?.length ? entries : state.rows,
+    load:entry => offline ? offlineStructure(entry) : api(
+      "/api/results/"+encodeURIComponent(id)+"/structure?candidate_id="+encodeURIComponent(entry.candidate_id)+
+      (entry.observation_id ? "&observation_id="+encodeURIComponent(entry.observation_id) : "")),
+  });
+}
 function clearCandidate() {
+  window.NanoCoFoldComparison?.unmount($("comparison-panel"));
   state.candidate = null;
   showVhhSequence(null);
   state.structure = null;
@@ -3055,6 +3075,7 @@ function localizeEmptyPaeAnnotation() {
   Plotly.relayout(plot, {"annotations[0].text": I18N.value(I18N.term(text))});
 }
 async function loadStructure() {
+  window.NanoCoFoldComparison?.unmount($("comparison-panel"));
   if (!state.candidate) return;
   I18N.text($("vhh-structure-feedback"), "");
   setPaeErrorStatus(null);
@@ -3083,6 +3104,7 @@ async function loadStructure() {
       return;
     state.structure = offline && loaded ? {...loaded, pae: loaded.pae ? {...loaded.pae} : loaded.pae} : loaded;
     if (!state.structure) throw Error("이 후보의 구조는 보고서에 없습니다.");
+    attachComparison(state.structure);
     await renderStructure();
     if (request === state.structureRequest && $("vhh-structure-feedback").textContent === I18N.value(I18N.term("MolStar 구조가 준비될 때까지 기다리세요.")))
       I18N.text($("vhh-structure-feedback"), "");
@@ -4316,6 +4338,7 @@ function noviceComplexProteins() {
   return entries;
 }
 async function initNoviceFlow() {
+  window.NanoCoFoldComparison?.mount($("comparison-settings"), {fetchPdb:fetchComparisonReference});
   const host = $("view-input"), grid = host.querySelector(".grid"), [inputCard, settingsCard] = [...grid.children];
   const purposeCard = host.querySelector(".quickstart"), reviewCard = el("section", null, "card");
   purposeCard.id = "novice-purpose"; inputCard.id = "novice-input"; settingsCard.id = "novice-settings"; reviewCard.id = "novice-review";

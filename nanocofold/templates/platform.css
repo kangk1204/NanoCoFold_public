@@ -570,3 +570,5 @@ body{font-size:18px}input:not([type=checkbox]):not([type=radio]),select,textarea
 .decision-guide summary { cursor:pointer; width:fit-content; padding:.35rem 0; }
 .decision-guide dl { display:grid; grid-template-columns:minmax(0,8rem) minmax(0,1fr); gap:.35rem 1rem; margin:.5rem 0; }
 .decision-guide :is(dt,dd) { margin:0; overflow-wrap:anywhere; }
+/* Long handoff labels and unbroken diagnostic codes must fit narrow reports. */
+#view-results [data-handoff-status] :is(li,code,li span){min-width:0;white-space:normal;overflow-wrap:anywhere;word-break:normal}

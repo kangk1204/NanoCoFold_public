@@ -2,7 +2,9 @@
 
 [English](README.md) · **한국어**
 
-**[최신 소스](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · 계산 패키지 `0.4.8rc16`
+**[최신 소스](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · 계산 패키지 `0.4.8rc17`
+
+**구조 비교**　결과 탐색에서 후보를 선택하고 **구조 비교**를 펼치세요. 저장된 예측과 참조 구조를 겹쳐 보고 표를 Excel로 저장할 수 있습니다. [사용 방법](docs/STRUCTURE_COMPARISON.md)
 
 단백질 복합체를 예측하고, 새 나노바디를 설계하거나 보유한 후보와 변이를 비교합니다. 결과는 3D로 살펴보고 대화형 보고서로 공유할 수 있습니다.
 

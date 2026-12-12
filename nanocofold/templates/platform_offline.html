@@ -570,6 +570,8 @@ body{font-size:18px}input:not([type=checkbox]):not([type=radio]),select,textarea
 .decision-guide summary { cursor:pointer; width:fit-content; padding:.35rem 0; }
 .decision-guide dl { display:grid; grid-template-columns:minmax(0,8rem) minmax(0,1fr); gap:.35rem 1rem; margin:.5rem 0; }
 .decision-guide :is(dt,dd) { margin:0; overflow-wrap:anywhere; }
+/* Long handoff labels and unbroken diagnostic codes must fit narrow reports. */
+#view-results [data-handoff-status] :is(li,code,li span){min-width:0;white-space:normal;overflow-wrap:anywhere;word-break:normal}
 </style></head><body><header class="offline-header"><div class="offline-brand"><strong>NanoCoFold · 오프라인 결과 탐색</strong><span>전체 후보 · 관측 · 구조 · 출처 포함</span></div><div class="language-switch"><label for="language-select">Language</label> <select id="language-select" disabled aria-label="Language / 언어"><option value="en" lang="en">English</option><option value="ko" lang="ko">한국어</option></select></div></header><main><div id="notice" role="status" aria-live="polite" hidden></div><section id="view-results">
 
         <h1>분석 결과 보고서</h1><p class="muted">NanoCoFold · 저장된 분석 결과</p><nav class="report-nav" aria-label="보고서 내 탐색"><a href="#report-input">01 입력·설정</a><a href="#result-summary">02 후보·모델 수</a><a href="#report-comparison">03 후보 비교</a><a href="#report-exclusions">04 제외·미평가</a><a href="#candidate-title">05 구조·PAE</a><a href="#report-provenance">06 출처·산출물</a></nav>
@@ -724,6 +726,7 @@ body{font-size:18px}input:not([type=checkbox]):not([type=radio]),select,textarea
                 </div>
                 <p id="vhh-sequence-feedback" class="muted" role="status"></p>
               </section>
+              <div id="comparison-panel" data-i18n-ignore></div>
               <p id="structure-source" class="muted" role="status"></p>
               <p id="structure-data-note" class="next-step" role="status"></p>
               <div class="inline viewer-chain-controls" role="group" aria-label="체인 선택과 구조 확대">
@@ -4340,6 +4343,1023 @@ button.ncf-metric-help:focus-visible{outline:2px solid #176b68;outline-offset:2p
   document.head.append(style);
   globalThis.NanoMetricGuide = {decorate, has:key => Boolean(lookup(key))};
 })();
+</script><script data-ncf-comparison>/* CPU-only comparisons of saved coordinates. No predictor, network, or DOM dependencies. */
+(() => {
+  'use strict';
+  const aa = Object.fromEntries('ALA ARG ASN ASP CYS GLN GLU GLY HIS ILE LEU LYS MET PHE PRO SER THR TRP TYR VAL'.split(' ').map((key,i)=>[key,'ARNDCQEGHILKMFPSTWYV'[i]]));
+  aa.MSE = 'M';
+  const check = (ok,message) => { if (!ok) throw Error(message); };
+  const hasAtoms=rs=>rs.length>0&&rs.every(r=>r.atoms.has('N')&&r.atoms.has('C')&&r.atoms.has('O'));
+  const seq = residues => residues.map(r=>aa[r.name] || '?').join('');
+  const blank = v => v === '.' || v === '?' || v == null ? '' : v;
+  // mmCIF loop values may wrap across lines or use quoted / multiline fields.
+  function* tokens(lines) {
+    for (let n=0;n<lines.length;n++) {
+      const line=lines[n];
+      if (line.startsWith(';')) {
+        const start=n;
+        while (++n<lines.length && !lines[n].startsWith(';')) {}
+        check(n<lines.length,'invalidCif');
+        yield {s:lines.slice(start,n).join('\n').slice(1),q:true}; continue;
+      }
+      let i=0;
+      while(i<line.length) {
+        if (/\s/.test(line[i])) { i++; continue; }
+        if (line[i]==='#') break;
+        const quote="'\"".includes(line[i]) ? line[i++] : '';
+        const j=i;
+        if(quote) {
+          while(i<line.length && !(line[i]===quote && (i+1===line.length || /\s/.test(line[i+1])))) i++;
+          check(i<line.length,'invalidCif');
+        } else while(i<line.length && !/\s/.test(line[i])) i++;
+        yield {s:line.slice(j,i),q:!!quote}; if(quote)i++;
+      }
+    }
+  }
+  function cifRows(lines,emit) {
+    const it=tokens(lines), next=()=>it.next().value;
+    const control=t=>t&&!t.q&&/^(_|loop_$|stop_$|save_|global_|data_)/i.test(t.s);
+    let t=next(), blocks=0;
+    while(t) {
+      if(!t.q && /^data_/i.test(t.s)) check(++blocks===1,'multipleBlocks');
+      if(t.q || t.s.toLowerCase()!=='loop_') {t=next();continue;}
+      const keys=[];t=next();
+      while(t&&!t.q&&t.s.startsWith('_')) {keys.push(t.s.toLowerCase());t=next();}
+      check(keys.length>0 && keys.length<=512,'invalidCif');
+      const group=keys[0].split('.')[0], wanted=['_atom_site','_entity_poly_seq'].includes(group);
+      while(t&&!control(t)) {
+        const row=Object.create(null);
+        for(const k of keys) {
+          check(t&&!control(t),'invalidCif');
+          if(wanted)row[k.slice(group.length+1)]=blank(t.s);
+          t=next();
+        }
+        if(wanted)emit(group,row);
+      }
+    }
+  }
+  function parse(content) {
+    check(typeof content==='string' && content.length<=32*1024*1024,'size');
+    const lines=content.replace(/^\uFEFF/,'').split(/\r?\n/), models=new Map(), polymer=new Map();
+    let count=0;
+    function atom(model,chain,num,ins,name,atomName,element,alt,x,y,z,entity,idx,het) {
+      if(alt && alt!=='A' && alt!=='1') return;
+      if(het && name!=='MSE' && name!=='DUM') return;
+      if(/^(H|D)$/i.test(element) || (!element && /^\d*[HD]/.test(atomName))) return;
+      const p=[x,y,z].map(Number);
+      check([x,y,z].every(v=>v!=null&&String(v).trim()) && p.every(v=>Number.isFinite(v)&&Math.abs(v)<1e6),'invalidCoordinates');
+      check(++count<=400000 && models.size<=200,'size');
+      if(!models.has(model))models.set(model,{model,chains:new Map(),boundary:[]});
+      const m=models.get(model);
+      if(name==='DUM'){ if(['O','N'].includes(atomName))m.boundary.push(p); return; }
+      if(!chain || !num || !atomName)return;
+      if(!m.chains.has(chain))m.chains.set(chain,{id:chain,residues:new Map(),entity});
+      const c=m.chains.get(chain), label=chain+':'+num+(ins||'');
+      if(!c.residues.has(label))c.residues.set(label,{name,label,idx:Number(idx)||null,atoms:new Map()});
+      const r=c.residues.get(label);
+      check(r.name===name && !r.atoms.has(atomName),'ambiguousCoordinates');
+      r.atoms.set(atomName,p);
+    }
+    if(lines.some(l=>/^_atom_site\./i.test(l.trim()))) {
+      cifRows(lines,(group,r)=>{
+        if(group==='_entity_poly_seq') {
+          if(!polymer.has(r.entity_id))polymer.set(r.entity_id,[]);
+          const a=polymer.get(r.entity_id), i=Number(r.num)-1;
+          check(Number.isInteger(i)&&i>=0&&i<100000,'invalidCif');
+          a[i]=a[i]?'?':aa[r.mon_id]||'?'; return;
+        }
+        atom(r.pdbx_pdb_model_num||'1',r.auth_asym_id||r.label_asym_id,r.auth_seq_id||r.label_seq_id,
+          r.pdbx_pdb_ins_code,r.label_comp_id||r.auth_comp_id,r.label_atom_id||r.auth_atom_id,
+          r.type_symbol,r.label_alt_id,r.cartn_x,r.cartn_y,r.cartn_z,r.label_entity_id,r.label_seq_id,r.group_pdb==='HETATM');
+      });
+    } else {
+      let model='1';
+      for(const l of lines) {
+        const key=l.slice(0,6).trim();
+        if(key==='MODEL')model=l.slice(6).trim();
+        if(key==='SEQRES') {
+          const id=l[11]; if(!polymer.has(id))polymer.set(id,[]);
+          polymer.get(id).push(...l.slice(19,70).trim().split(/\s+/).map(x=>aa[x]||'?'));
+        }
+        if(key==='ATOM'||key==='HETATM')atom(model,l[21],l.slice(22,26).trim(),l[26].trim(),l.slice(17,20).trim(),
+          l.slice(12,16).trim(),l.slice(76,78).trim(),l[16].trim(),l.slice(30,38),l.slice(38,46),l.slice(46,54),l[21],null,key==='HETATM');
+      }
+    }
+    for(const m of models.values()) {
+      for(const [id,c] of m.chains) {
+        c.residues=[...c.residues.values()].filter(r=>r.atoms.has('CA'));
+        if(!c.residues.length){m.chains.delete(id);continue;}
+        c.sequence=seq(c.residues);
+        c.full=polymer.get(c.entity)?.join('')||c.sequence;
+        for(const r of c.residues)r.ca=r.atoms.get('CA');
+      }
+      check(m.chains.size,'coordinates');
+    }
+    check(models.size>0,'coordinates');return [...models.values()];
+  }
+
+  const sub=(a,b)=>a.map((v,i)=>v-b[i]), dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0);
+  const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+  const mean=points=>[0,1,2].map(i=>points.reduce((s,p)=>s+p[i],0)/points.length);
+  const dist2=(p,q)=>(p[0]-q[0])**2+(p[1]-q[1])**2+(p[2]-q[2])**2;
+  const rms=(pairs,transform)=>pairs.length ? Math.sqrt(pairs.reduce((s,[p,q])=>s+dist2(transform(p),q),0)/pairs.length) : null;
+  // Horn quaternion fit. Diagonalise the symmetric 4x4 matrix by Jacobi
+  // rotations, retaining the largest algebraic eigenvalue (not magnitude).
+  function fit(pairs) {
+    check(pairs.length>=3,'alignment');
+    const [p,q]=[0,1].map(k=>pairs.map(a=>a[k])),u=mean(p),v=mean(q);
+    for(const points of [p,q]) {
+      const delta=points.map(x=>sub(x,points[0])),axis=delta.find(x=>dot(x,x)>1e-9);
+      check(axis&&delta.some(x=>Math.hypot(...cross(x,axis))>1e-6),'alignment');
+    }
+    const [[a,b,c],[d,e,f],[g,h,i]]=[0,1,2].map(j=>[0,1,2].map(k=>
+      pairs.reduce((s,[x,y])=>s+(x[j]-u[j])*(y[k]-v[k]),0)));
+    const A=[[a+e+i,f-h,g-c,b-d],[f-h,a-e-i,b+d,c+g],[g-c,b+d,e-a-i,f+h],[b-d,c+g,f+h,i-a-e]];
+    const I=[0,1,2,3],V=I.map(j=>I.map(k=>+(j===k)));
+    for(let iter=0;iter<80;iter++) {
+      let m=0,n=1;
+      for(const j of I)for(const k of I)if(j<k&&Math.abs(A[j][k])>Math.abs(A[m][n])){m=j;n=k;}
+      if(Math.abs(A[m][n])<1e-12)break;
+      const theta=Math.atan2(2*A[m][n],A[n][n]-A[m][m])/2,s=Math.sin(theta),t=Math.cos(theta);
+      function rotate(row){const x=row[m],y=row[n]; row[m]=t*x-s*y;row[n]=s*x+t*y;}
+      V.forEach(rotate);A.forEach(rotate);
+      for(const j of I){const x=A[m][j],y=A[n][j];A[m][j]=t*x-s*y;A[n][j]=s*x+t*y;}
+    }
+    const k=I.reduce((best,j)=>A[j][j]>A[best][best]?j:best,0), [w,x,y,z]=V.map(row=>row[k]);
+    const R=[[1-2*y*y-2*z*z,2*(x*y-z*w),2*(x*z+y*w)],[2*(x*y+z*w),1-2*x*x-2*z*z,2*(y*z-x*w)],
+      [2*(x*z-y*w),2*(y*z+x*w),1-2*x*x-2*y*y]];
+    return point=>R.map((r,j)=>dot(r,sub(point,u))+v[j]);
+  }
+
+  function pairs(a,b,cutoff=5) {
+    const result=[], d=cutoff**2;
+    const bounds=rs=>rs.map(r=>Math.sqrt(Math.max(...[...r.atoms.values()].map(p=>dist2(p,r.ca)))));
+    const ra=bounds(a),rb=bounds(b);
+    check(a.length*b.length<10000000,'size');
+    for(let i=0;i<a.length;i++)for(let j=0;j<b.length;j++) {
+      if(dist2(a[i].ca,b[j].ca)>(ra[i]+rb[j]+cutoff)**2)continue;
+      search: for(const p of a[i].atoms.values())for(const q of b[j].atoms.values())
+        if(dist2(p,q)<=d){result.push([i,j]);break search;}
+    }
+    return result;
+  }
+
+  function dihedral(a,b,c,d) {
+    if(!a||!b||!c||!d||[dist2(a,b),dist2(b,c),dist2(c,d)].some(v=>v>4 || v<0.01))return null;
+    const x=sub(b,a),y=sub(c,b),z=sub(d,c),n=cross(x,y),m=cross(y,z);
+    if(Math.hypot(...n)*Math.hypot(...m)<1e-10)return null;
+    return Math.atan2(dot(n,z)*Math.hypot(...y),dot(n,m))*180/Math.PI;
+  }
+  function helix(residues,start,end) {
+    let alpha=0;
+    for(let k=start-1;k<end;k++) {
+      const r=residues[k]?.atoms;
+      if(!r)return null;
+      const phi=dihedral(residues[k-1]?.atoms.get('C'),r.get('N'),r.get('CA'),r.get('C'));
+      const psi=dihedral(r.get('N'),r.get('CA'),r.get('C'),residues[k+1]?.atoms.get('N'));
+      if(phi==null||psi==null)return null;
+      if(phi>=-100&&phi<=-35&&psi>=-80&&psi<=-5)alpha++;
+    }
+    return alpha;
+  }
+  function model(data,settings={}) {
+    const structures=parse(data.content);
+    check(structures.length===1,'multiplePredictions');
+    const {chains}=structures[0],target=chains.get(data.target_chain),binder=chains.get(data.binder_chain);
+    check(target&&(!data.binder_chain||binder)&&binder!==target,'chains');
+    for(const c of [target,binder].filter(Boolean)) {
+      check(!c.sequence.includes('?')&&c.sequence===c.full,'incomplete');
+      const recorded=data.chains?.find(r=>r.id===c.id)?.residues;
+      if(recorded?.length)check(seq(recorded)===c.sequence && recorded.every((r,i)=>r.label===c.residues[i].label),'chainIdentity');
+    }
+    if(binder && data.sequence)check(data.sequence===binder.sequence,'sequence');
+    const A=target.residues,B=binder?.residues||[];
+    const {kind,start,end,outside}=settings,tm=kind==='membrane'&&(start||end);
+    if(tm)check(Number.isInteger(start)&&Number.isInteger(end)&&start>=1&&start<end&&end<=A.length,'span');
+    const indices=new Map(A.map((r,i)=>[r.label,i]));
+    const sites=settings.sites?.length ? new Set(settings.sites.map(n=>n-1)) : new Set((data.hotspots||[]).map(k=>indices.get(k)));
+    check([...sites].every(i=>Number.isInteger(i)&&i>=0&&i<A.length),'sites');
+    const ranges=['CDR1','CDR2','CDR3'].map(name=>data.cdr?.ranges?.[name]?.labels);
+    const valid=ranges.every(r=>Array.isArray(r)&&r.length&&r.every(label=>B.some(x=>x.label===label)));
+    const cdr=valid ? new Set(ranges.flat()) : null;
+    const available=binder&&hasAtoms(A)&&hasAtoms(B);
+    const contacts=available?pairs(A,B):[];
+    const cdrContacts=cdr&&available?contacts.filter(([,j])=>cdr.has(B[j].label)):null;
+    const zone=i=>i+1<start?'N':i+1>end?'C':'TM';
+    const classified=tm&&['N','C'].includes(outside)&&available;
+    const diagnostics={
+      targetLength:A.length,binderLength:B.length||null,contacts:available?contacts.length:null,
+      cdrPairs:cdrContacts?.length??null,frameworkPairs:cdrContacts?contacts.length-cdrContacts.length:null,
+      cdrFraction:cdr&&contacts.length?cdrContacts.length/contacts.length:null,
+      sitePositions:[...sites].map(i=>i+1),
+      cdrSites:cdrContacts&&sites.size?[...new Set(cdrContacts.filter(([i])=>sites.has(i)).map(([i])=>i+1))]:null,
+      alpha:tm?helix(A,start,end):null,span:tm?end-start+1:null,
+      outsideSequencePairs:classified?contacts.filter(([i])=>zone(i)===outside).length:null,
+      insideSequencePairs:classified?contacts.filter(([i])=>zone(i)!==outside&&zone(i)!=='TM').length:null,
+      tmPairs:tm&&available?contacts.filter(([i])=>zone(i)==='TM').length:null,
+    };
+    return {target,binder,A,B,cdr,sites,contacts,diagnostics,settings,tm};
+  }
+
+  function match(original,ref,fragment) {
+    if(!original||!ref||ref.sequence.includes('?'))return null;
+    const want=original.sequence, have=ref.sequence;
+    const identical=ref.full===want;
+    // Use polymer indices only if they agree with the complete declared sequence.
+    if(identical && ref.residues.every(r=>r.idx&&aa[r.name]===want[r.idx-1])) {
+      const rows=ref.residues.map(r=>[r.idx-1,r]);
+      if(rows.every(([i],n)=>!n||i>rows[n-1][0]))return {identical,rows,chain:ref.id};
+    }
+    if(!identical&&!fragment)return null;
+    // Fragment alignment is target-only. Allow short terminal expression tags,
+    // never an internal substitution or a repeated/ambiguous sequence match.
+    const found=[];
+    for(let trim=0;trim<=(identical?0:4);trim++) {
+      if(trim&&have.length-trim<12)break;
+      for(let left=0;left<=trim;left++) {
+        const peptide=have.slice(left,have.length-trim+left);
+        const k=want.indexOf(peptide);
+        if(k<0)continue;
+        if(k!==want.lastIndexOf(peptide))return null;
+        if(!identical&&peptide.length<Math.min(12,want.length))continue;
+        found.push({identical,rows:ref.residues.slice(left,left+peptide.length).map((r,j)=>[j+k,r]),chain:ref.id});
+      }
+      if(found.length)return found.length===1?found[0]:null;
+    }
+    return null;
+  }
+  function backbone(pairs) {
+    const out=[];
+    for(const [a,b] of pairs)for(const key of ['N','CA','C','O']) {
+      if(!a.atoms.has(key)||!b.atoms.has(key))return [];
+      out.push([a.atoms.get(key),b.atoms.get(key)]);
+    }
+    return out;
+  }
+  function complexMetrics(out,predA,predB,refA,refB) {
+    if(![predA,predB,refA,refB].every(hasAtoms))return;
+    const native=pairs(refA,refB),pred=pairs(predA,predB);
+    out.nativePairs=native.length;out.predictedPairs=pred.length;
+    if(!native.length)return;
+    const observed=new Set(pred.map(String));
+    out.recovered=native.filter(pair=>observed.has(String(pair))).length;
+    out.fnat=out.recovered/native.length;
+    const near=pairs(refA,refB,10);
+    const ai=new Set(near.map(p=>p[0])),bi=new Set(near.map(p=>p[1]));
+    const a=refA.map((r,i)=>[predA[i],r]),b=refB.map((r,i)=>[predB[i],r]);
+    const inter=backbone([...a.filter((_,i)=>ai.has(i)),...b.filter((_,i)=>bi.has(i))]);
+    const [receptor,ligand]=a.length>=b.length?[backbone(a),backbone(b)]:[backbone(b),backbone(a)];
+    if(!inter.length||!receptor.length||!ligand.length)return;
+    try {
+      out.iRmsd=rms(inter,fit(inter));out.lRmsd=rms(ligand,fit(receptor));
+      // Basu & Wallner (2016) doi:10.1371/journal.pone.0161879
+      out.dockQ=(out.fnat+1/(1+(out.iRmsd/1.5)**2)+1/(1+(out.lRmsd/8.5)**2))/3;
+    } catch(e) {if(e.message!=='alignment')throw e;}
+  }
+  function membrane(out,m,byIndex,ref,oriented) {
+    if(!m.tm)return;
+    const {start,end,outside}=m.settings;
+    out.referenceAlpha=helix(m.A.map((_,i)=>byIndex.get(i)),start,end);
+    const mapped=[];
+    for(let i=start-1;i<end;i++) {
+      if(!byIndex.has(i))return;
+      mapped.push([m.A[i].ca,byIndex.get(i).ca]);
+    }
+    const tmFit=fit(mapped);out.spanRmsd=rms(mapped,tmFit);
+    if(!oriented||!['N','C'].includes(outside)||!m.binder)return;
+    // Opt-in only for a reference already oriented in the membrane frame.
+    // Refuse missing, tilted or inconsistent dummy planes.
+    const zs=ref.boundary.map(p=>p[2]);
+    const lo=zs.filter(x=>x<0),hi=zs.filter(x=>x>0);
+    if(lo.length<3||hi.length<3||lo.length+hi.length!==zs.length)return;
+    const limits=[lo,hi].map(l=>l.reduce((a,b)=>a+b,0)/l.length);
+    if([lo,hi].some((g,i)=>g.some(z=>Math.abs(z-limits[i])>.25)))return;
+    const [bottom,top]=limits,n=byIndex.get(start-1).ca[2],c=byIndex.get(end-1).ca[2];
+    if(n*c>=0)return;
+    const positive=(outside==='N'?n:c)>0;
+    const side=z=>z>top?1:z<bottom?-1:0;
+    out.boundary=[bottom,top];out.outerZ=positive?top:bottom;
+    out.intrusion=m.B.filter(r=>side(tmFit(r.ca)[2])===0).length;
+    const sideOf=([i])=>side(tmFit(m.A[i].ca)[2])*(positive?1:-1);
+    if(m.diagnostics.contacts==null)return;
+    out.exteriorPairs=m.contacts.filter(x=>sideOf(x)===1).length;
+    out.interiorPairs=m.contacts.filter(x=>sideOf(x)===-1).length;
+    if(m.cdr&&m.sites.size)out.exteriorCdrSitePairs=m.contacts.filter(([i,j])=>
+      m.sites.has(i)&&m.cdr.has(m.B[j].label)&&sideOf([i])===1&&side(tmFit(m.B[j].ca)[2])===(positive?1:-1)).length;
+    Object.defineProperty(out,'planeTransform',{value:tmFit});
+  }
+  function compare(m,ref,options={}) {
+    const chains=[...ref.chains.values()], possible=chains.filter(c=>!options.target||c.id===options.target)
+      .map(c=>match(m.target,c,true)).filter(Boolean);
+    check(possible.length===1,possible.length?'ambiguous':'noTarget');
+    const t=possible[0], byIndex=new Map(t.rows);
+    const matches=chains.filter(c=>c.id!==t.chain&&(!options.binder||c.id===options.binder)).map(c=>match(m.binder,c,false)).filter(Boolean);
+    check(!options.binder||chains.some(c=>c.id===options.binder&&c.id!==t.chain),'chains');
+    const b=t.identical&&matches.length===1?matches[0]:null;
+    const ca=t.rows.map(([i,r])=>[m.A[i].ca,r.ca]),transform=fit(ca);
+    const site=t.rows.filter(([i])=>m.sites.has(i)).map(([i,r])=>[m.A[i].ca,r.ca]);
+    const out={model:ref.model,scope:b?'complex':'target',targetChain:t.chain,binderChain:b?.chain??null,
+      targetCount:ca.length,binderCount:b?.rows.length??0,siteCount:site.length,targetRmsd:rms(ca,transform),
+      targetMapping:t.rows.map(([i,r])=>[i+1,r.label]),binderMapping:b?.rows.map(([i,r])=>[i+1,r.label])??null,
+      siteRmsd:site.length===m.sites.size?rms(site,transform):null,binderRmsd:null,
+      siteShared:null,siteNative:null,siteRecovery:null,sitePartner:null,
+      fnat:null,dockQ:null,iRmsd:null,lRmsd:null,nativePairs:null,recovered:null,predictedPairs:null,
+      referenceAlpha:null,spanRmsd:null,boundary:null,intrusion:null,exteriorPairs:null,interiorPairs:null,exteriorCdrSitePairs:null};
+    if(b) {
+      out.binderRmsd=rms(b.rows.map(([i,r])=>[m.B[i].ca,r.ca]),transform);
+      complexMetrics(out,t.rows.map(([i])=>m.A[i]),b.rows.map(([i])=>m.B[i]),t.rows.map(([,r])=>r),b.rows.map(([,r])=>r));
+    }
+    // A different partner may inform the antigen footprint only. Its chain
+    // must be explicitly identified, never inferred from chain order.
+    const partner=ref.chains.get(b?.chain||options.binder);
+    const targetRows=t.rows.map(([,r])=>r);
+    if(partner&&m.diagnostics.contacts!=null&&hasAtoms(targetRows)&&hasAtoms(partner.residues)) {
+      const native=new Set(pairs(targetRows,partner.residues).map(([i])=>t.rows[i][0]));
+      const observed=new Set(m.contacts.map(([i])=>i));
+      out.sitePartner=partner.id;out.siteNative=native.size;
+      if(native.size) {
+        out.siteShared=[...native].filter(i=>observed.has(i)).length;
+        out.siteRecovery=out.siteShared/native.size;
+      }
+    }
+    membrane(out,m,byIndex,ref,options.oriented);
+    Object.defineProperty(out,'transform',{value:transform});
+    return out;
+  }
+  function pose(m,other) {
+    check(m.binder&&other.binder&&m.target.sequence===other.target.sequence&&m.binder.sequence===other.binder.sequence,'sequence');
+    const ca=m.A.map((r,i)=>[r.ca,other.A[i].ca]),transform=fit(ca);
+    const sets=[m,other].map(x=>new Set(x.contacts.map(p=>p[0])));
+    const den=new Set([...sets[0],...sets[1]]).size;
+    const jaccard=den&&m.diagnostics.contacts!=null&&other.diagnostics.contacts!=null?[...sets[0]].filter(i=>sets[1].has(i)).length/den:null;
+    const out={targetRmsd:rms(ca,transform),binderRmsd:rms(m.B.map((r,i)=>[r.ca,other.B[i].ca]),transform),jaccard};
+    Object.defineProperty(out,'transform',{value:transform});return out;
+  }
+  const version='structure_assessment.v1';
+  async function sha(text) {
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+  }
+  const keyOf=d=>JSON.stringify([d.candidate_id,d.observation_id??null,d.engine||d.predictor_engine||null,d.seed??null]);
+  function candidates(selected,rows,entries) {
+    const current=rows.find(x=>x.candidate_id===selected.candidate_id);
+    const allowed=new Map(rows.filter(x=>x===current||(current?.sequence&&current.sequence===x.sequence)).map(r=>[r.candidate_id,r.sequence]));
+    const keys=new Set();
+    return entries.filter(entry=>{
+      const key=JSON.stringify([entry.candidate_id,entry.observation_id||'']);
+      if(keys.has(key)||!allowed.has(entry.candidate_id)||
+         (entry.candidate_id===selected.candidate_id && (entry.observation_id||'')===(selected.observation_id||'')))return false;
+      keys.add(key);return true;
+    });
+  }
+  async function run({inputs,references=[],settings={},source=null,signal,progress=()=>{}}) {
+    const models=[],refs=[],comparisons=[],poses=[],errors=[],seen=new Set();
+    const pause=async()=>{signal?.throwIfAborted();await new Promise(resolve=>setTimeout(resolve,0));signal?.throwIfAborted();};
+    const aliases=new Map();
+    const checkpoint={version,source,settings,models:[],references:[],comparisons,poses,errors};
+    const errorCode=e=>/^[a-zA-Z]{2,32}$/.test(e?.message)?e.message:'unavailable';
+    for(const item of inputs) {
+      await pause();
+      const entry=item.entry||item;
+      try {
+        const d=typeof item.load==='function'?await item.load():item;
+        check(d?.content&&d.candidate_id===entry.candidate_id&&(!entry.observation_id||d.observation_id===entry.observation_id),'identity');
+        const hash=await sha(d.content),identity=keyOf(d);
+        if(seen.has(identity+hash))continue;
+        if(seen.has(identity))throw Error('conflict');
+        const m=model(d,settings);
+        if(models.length)check(models[0].target.sequence===m.target.sequence && models[0].binder?.sequence===m.binder?.sequence,'sequence');
+        const info={candidate:d.candidate_id,observation:d.observation_id??null,engine:d.engine||d.predictor_engine||null,seed:d.seed??null,
+          targetChain:m.target.id,binderChain:m.binder?.id??null,sha256:hash,rawSha256:d.raw_content?await sha(d.raw_content):null,
+          frame:'display',targetSha256:await sha(m.target.sequence),binderSha256:m.binder?await sha(m.binder.sequence):null,
+          cdrSource:d.cdr?.source||null,cdrLabels:m.cdr?[...m.cdr]:null,...m.diagnostics};
+        seen.add(identity+hash);seen.add(identity);
+        // A representative and a recorded observation may point at the
+        // same stored asset. Keep each real observation and count it once.
+        const aliasKey=JSON.stringify([info.candidate,info.engine,info.seed,hash]);
+        const slot=aliases.get(aliasKey);
+        if(slot!=null) {
+          const prev=checkpoint.models[slot];
+          if(!info.observation)continue;
+          if(!prev.observation){checkpoint.models[slot]=info;models[slot]=m;continue;}
+        }
+        aliases.set(aliasKey,models.length);
+        models.push(m);checkpoint.models.push(info);
+      }catch(e) {
+        if(!models.length)throw e;
+        errors.push({candidate:entry.candidate_id,observation:entry.observation_id??null,reason:errorCode(e)});
+      }
+      progress(models.length,inputs.length);
+    }
+    check(models.length,'coordinates');
+    for(const r of references) {
+      await pause();
+      const hash=await sha(r.content);
+      if(r.sha256)check(hash===r.sha256,'referenceHash');
+      const frames=parse(r.content);
+      const info={name:r.name,source:r.source||'local',sha256:hash,target:r.target||null,binder:r.binder||null,oriented:r.oriented===true,frames:frames.length};
+      checkpoint.references.push(info);refs.push(frames);
+    }
+    let done=0;
+    const total=models.length*refs.reduce((n,f)=>n+f.length,0);
+    for(const [i,m] of models.entries()) {
+      if(m.binder)for(let k=0;k<i;k++)poses.push({left:i,right:k,...pose(m,models[k])});
+      for(const [j,frames] of refs.entries())for(const frame of frames) {
+        if(done%8===0){await pause();progress(done,total);}
+        try {
+          const comparison=compare(m,frame,checkpoint.references[j]);
+          comparisons.push({prediction:i,reference:j,...comparison});
+        }catch(e) {
+          errors.push({prediction:i,reference:j,model:frame.model,reason:errorCode(e)});
+        }
+        done++;
+      }
+    }
+    signal?.throwIfAborted();
+    // The checkpoint contains only results and identities, never structure text.
+    checkpoint.identity=await sha(JSON.stringify([version,settings,checkpoint.models,checkpoint.references]));
+    return {checkpoint,models,refs};
+  }
+  globalThis.NanoCoFoldAssessment=Object.freeze({version,parse,model,compare,pose,fit,helix,run,sha,candidates});
+})();
+
+/* Shared inline-string XLSX writer from NanoCoFold Sites. */
+(() => {
+// Minimal OOXML workbook. Text is always inline text, never an Excel formula.
+const encoder = new TextEncoder();
+const xml = value => String(value).replace(/_x[0-9a-fA-F]{4}_/g, match => '_x005F_' + match.slice(1))
+  .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, c => '_x' + c.charCodeAt(0).toString(16).toUpperCase().padStart(4,'0') + '_')
+  .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/\r/g,'&#13;');
+const column = n => { let out=''; for(n++;n;n=Math.floor((n-1)/26))out=String.fromCharCode(65+(n-1)%26)+out;return out; };
+const crcTable=Array.from({length:256},(_,n)=>{for(let i=0;i<8;i++)n=n&1?0xedb88320^(n>>>1):n>>>1;return n>>>0;});
+function crc(bytes,initial=0xffffffff){let value=initial;for(const byte of bytes)value=crcTable[(value^byte)&255]^(value>>>8);return value>>>0;}
+function header(size,values){
+  const data=new Uint8Array(size),view=new DataView(data.buffer);
+  for(const [offset,value,width]of values){
+    if(width===2)view.setUint16(offset,value,true);
+    else view.setUint32(offset,value,true);
+  }
+  return data;
+}
+async function zip(files,signal){
+  const parts=[],central=[];let offset=0;
+  for(const [name,strings]of files){
+    const path=encoder.encode(name);let size=0,checksum=0xffffffff,index=0;
+    const stream=new ReadableStream({pull(controller){
+      if(signal?.aborted){controller.error(new DOMException('Aborted','AbortError'));return;}
+      if(index===strings.length){controller.close();return;}
+      const bytes=encoder.encode(strings[index++]);size+=bytes.length;checksum=crc(bytes,checksum);controller.enqueue(bytes);
+    }}).pipeThrough(new CompressionStream('deflate-raw'));
+    const reader=stream.getReader(),chunks=[];let compressed=0;
+    while(true){const {done,value}=await reader.read();if(done)break;chunks.push(value);compressed+=value.length;}
+    checksum=(checksum^0xffffffff)>>>0;
+    if(size>0xffffffff||offset+compressed>0xffffffff)throw Error('Excel 파일이 ZIP 한도를 넘습니다. 분석을 나누어 저장하세요.');
+    parts.push(header(30,[[0,0x04034b50,4],[4,20,2],[6,0x800,2],[8,8,2],[14,checksum,4],[18,compressed,4],[22,size,4],[26,path.length,2]]),path);
+    for(const chunk of chunks)parts.push(chunk);
+    central.push(header(46,[[0,0x02014b50,4],[4,20,2],[6,20,2],[8,0x800,2],[10,8,2],[16,checksum,4],[20,compressed,4],[24,size,4],[28,path.length,2],[42,offset,4]]),path);
+    offset+=30+path.length+compressed;
+  }
+  const centralSize=central.reduce((n,b)=>n+b.byteLength,0);
+  if(files.length>65535)throw Error('Excel 시트 수가 너무 많습니다. 분석을 나누어 저장하세요.');
+  return new Blob([...parts,...central,header(22,[[0,0x06054b50,4],[8,files.length,2],[10,files.length,2],[12,centralSize,4],[16,offset,4]])],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+}
+class CatalogWorkbook {
+  sheets=[];
+  addSheet(name,headings){
+    const sheet={name,headings,rows:[],count:0};this.sheets.push(sheet);
+    const append=values=>{
+      if(sheet.count>=1048576)throw Error('Excel 시트의 행 한도를 넘었습니다.');
+      const cells=values.map((value,i)=>{
+        const ref=column(i)+(sheet.count+1);
+        if(value===null||value===undefined)return `<c r="${ref}"/>`;
+        if(typeof value==='number')return Number.isFinite(value)?`<c r="${ref}"><v>${value}</v></c>`:`<c r="${ref}"/>`;
+        if(typeof value==='boolean')return `<c r="${ref}" t="b"><v>${Number(value)}</v></c>`;
+        if(String(value).length>32767)throw Error('Excel 셀의 글자 한도를 넘었습니다. 원본 파일을 확인하세요.');
+        return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xml(value)}</t></is></c>`;
+      });
+      sheet.rows.push(`<row r="${++sheet.count}">${cells.join('')}</row>`);
+    };
+    append(headings);return {append,get count(){return sheet.count;}};
+  }
+  async finish({signal}={}){
+    const files=[['[Content_Types].xml',[`<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${this.sheets.map((_,i)=>`<Override PartName="/xl/worksheets/sheet${i+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`]],
+      ['_rels/.rels',[`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`]],
+      ['xl/workbook.xml',[`<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${this.sheets.map((s,i)=>`<sheet name="${xml(s.name)}" sheetId="${i+1}" r:id="rId${i+1}"/>`).join('')}</sheets></workbook>`]],
+      ['xl/_rels/workbook.xml.rels',[`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${this.sheets.map((_,i)=>`<Relationship Id="rId${i+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i+1}.xml"/>`).join('')}</Relationships>`]]];
+    this.sheets.forEach((s,i)=>files.push([`xl/worksheets/sheet${i+1}.xml`,[
+      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${s.headings.map((h,j)=>`<col min="${j+1}" max="${j+1}" width="${/아미노산 서열|Amino acid sequence/.test(h)?62:/이유|reason|URL/.test(h)?48:Math.min(36,Math.max(14,String(h).length+4))}" customWidth="1"/>`).join('')}</cols><sheetData>`,
+      ...s.rows,`</sheetData><autoFilter ref="A1:${column(s.headings.length-1)}${s.count}"/></worksheet>`]]));
+    return zip(files,signal);
+  }
+}
+
+globalThis.NanoCoFoldWorkbook=CatalogWorkbook;
+})();
+
+/* Shared local comparison panel for installed, Sites and downloaded reports. */
+(() => {
+  'use strict';
+  if(globalThis.NanoCoFoldComparison)return;
+  const S=globalThis.NanoCoFoldAssessment;
+  const t=(ko,en)=>document.documentElement.lang.startsWith('ko')?ko:en;
+  const node=(name,value,cls)=>{
+    const n=document.createElement(name);
+    if(value!=null)n.textContent=value;
+    if(cls)n.className=cls;return n;
+  };
+  const button=(text,fn)=>{
+    const b=node('button',text,'secondary');b.type='button';b.onclick=fn;return b;
+  };
+  const label=(text,...elements)=>{const n=node('label',text);n.append(...elements);return n;};
+  function select(options,value) {
+    const n=node('select');
+    for(const [key,text] of options){const op=node('option',text);op.value=key;n.append(op);}
+    n.value=value;return n;
+  }
+  function input(type,value='',placeholder=''){
+    const n=node('input');n.type=type;n.value=value;n.placeholder=placeholder;return n;
+  }
+  function row(...elements){const n=node('div',null,'ncf-line');n.append(...elements);return n;}
+  function save(filename,body,type='application/json') {
+    const a=node('a'),url=URL.createObjectURL(body instanceof Blob?body:new Blob([body],{type}));
+    a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+  }
+  const style=String.raw`
+.ncf-panel{min-width:0;max-width:100%;margin:12px 0;color:#153344;background:#fff;border:1px solid #c8d8df;border-radius:7px;font-size:15px;line-height:1.5;text-align:start;overflow-wrap:anywhere;box-sizing:border-box}
+.ncf-panel>summary{padding:12px 14px;cursor:pointer;font-weight:700;color:#095f59}
+.ncf-panel>.ncf-body{padding:0 14px 14px;min-width:0}
+.ncf-panel .ncf-line{display:flex;flex-wrap:wrap;align-items:end;gap:8px 12px;margin:10px 0;max-width:100%}
+.ncf-panel .ncf-line>*{min-width:0;max-width:100%;box-sizing:border-box}
+.ncf-panel .ncf-line>label{display:flex;flex:1 1 135px;flex-direction:column;gap:5px;font-weight:600;margin:0}
+.ncf-panel .ncf-line>label:has(input[type=checkbox]){flex:0 1 auto;flex-direction:row-reverse;align-items:center;justify-content:start;min-height:40px}
+.ncf-panel .ncf-line>label>input:not([type=checkbox]),.ncf-panel .ncf-line>label>select{margin:0;width:100%;max-width:100%;min-width:0;box-sizing:border-box;min-height:42px;color:#163343;border:1px solid #abc4cc;border-radius:5px;padding:7px;background:white;font:inherit;font-weight:400}
+.ncf-panel .ncf-line>label>input[type=checkbox]{flex:none;width:18px;height:18px;accent-color:#00675c}
+.ncf-panel .ncf-line>button{margin:0;min-height:42px;line-height:1.3;font-weight:600;padding:8px 12px;border:1px solid #a9c3c8;border-radius:5px;background:white;color:#12514f;white-space:normal;cursor:pointer}
+.ncf-panel .ncf-line>button:disabled{opacity:.55;cursor:default}
+.ncf-panel .ncf-line>button.ncf-action{background:#09675e;color:white;border-color:#09675e}
+.ncf-panel p{margin:6px 0;color:#436274;font-size:14px}
+.ncf-panel h4{margin:16px 0 6px;color:#123341;font-size:16px}
+.ncf-panel .ncf-line strong{align-self:center;flex:1 1 125px}
+.ncf-panel .ncf-scroll{overflow:auto;max-width:100%;max-height:22rem;border:1px solid #d7e2e7;border-radius:5px}
+.ncf-panel .ncf-scroll table{width:max-content;min-width:100%;margin:0;table-layout:auto;border-collapse:separate;border-spacing:0;font-size:14px}
+.ncf-panel .ncf-scroll th,.ncf-panel .ncf-scroll td{width:auto;max-width:none;padding:9px;text-align:right;white-space:nowrap;vertical-align:middle;color:#183447;background:#fff;border:0;border-bottom:1px solid #dfebee;font-variant-numeric:tabular-nums}
+.ncf-panel .ncf-scroll th{position:sticky;top:0;background:#edf5f7;z-index:2}
+.ncf-panel .ncf-scroll tr>:first-child{position:sticky;left:0;text-align:left;min-width:120px;max-width:145px;white-space:normal;overflow-wrap:anywhere;z-index:1}
+.ncf-panel .ncf-scroll thead tr>:first-child{z-index:3}
+.ncf-panel .ncf-scroll td.ncf-best{background:#dff4ed;color:#004c43;font-weight:700}
+.ncf-panel .ncf-canvas{position:relative;overflow:hidden;width:100%;height:clamp(300px,50vh,620px);border:1px solid #d6e3eb;box-sizing:border-box}
+.ncf-panel .ncf-error{color:#953717}
+@media(max-width:480px){.ncf-panel>.ncf-body{padding:0 9px 10px}.ncf-panel .ncf-line>label{flex-basis:100%}.ncf-panel .ncf-scroll tr>:first-child{min-width:87px;max-width:98px}}
+`;
+  function reason(key){
+    const messages={
+      ambiguous:['표적이 여러 체인에 있습니다. 참조 체인을 선택하세요.','Multiple target chains. Select a reference chain.'],
+      noTarget:['표적 서열이 일치하지 않습니다.','Target sequence mismatch.'],
+      identity:['후보 또는 관측 ID가 다릅니다.','Candidate or observation ID mismatch.'],
+      chainIdentity:['기록된 체인과 좌표가 다릅니다.','Chain record and coordinates differ.'],
+      sequence:['같은 표적과 VHH만 비교할 수 있습니다.','Target and VHH must match.'],
+      incomplete:['예측 좌표에서 서열을 모두 확인할 수 없습니다.','Incomplete prediction sequence.'],
+      chains:['표적과 VHH 체인을 확인하세요.','Check the target and VHH chains.'],
+      sites:['관심 잔기 번호를 확인하세요.','Check site positions.'],
+      span:['막관통 구간의 시작과 끝을 확인하세요.','Check the transmembrane span.'],
+      size:['파일 크기 또는 좌표 수가 한도를 넘습니다.','File size or coordinate limit exceeded.'],
+      pdb:['PDB를 불러올 수 없습니다. 파일을 열어 주세요.','PDB unavailable. Open a local file.'],
+      referenceHash:['저장된 참조 파일과 다릅니다.','Reference hash mismatch.'],
+      conflict:['같은 모델 ID에 서로 다른 좌표가 있습니다.','Conflicting coordinates for the same model.'],
+      state:['이 설정 파일은 현재 구조와 맞지 않습니다.','Settings do not match this structure.'],
+      viewer:['3D를 열지 못했습니다. 비교표는 사용할 수 있습니다.','3D unavailable. The comparison table is ready.'],
+      workbook:['Excel 저장 실패. 최신 브라우저를 사용하세요.','Excel export failed. Use a current browser.'],
+    };
+    return t(...(messages[key]||['좌표와 파일 형식을 확인하세요.','Check coordinates and file format.']));
+  }
+  const na=()=>t('미평가','Not assessed');
+  const modelLabel=m=>({chai1:'Chai-1',boltz2:'Boltz-2',opendde:'OpenDDE',colabfold:'ColabFold'}[m.engine]||m.engine||'—')+' · '+(m.seed??'—');
+  const display=v=>v==null?na():Array.isArray(v)?(v.join(', ')||t('없음','None')):typeof v==='number'&&!Number.isInteger(v)?v.toFixed(3):String(v);
+  const metrics=()=>({
+    siteRecovery:t('표적 접촉 위치 회복률','Target footprint recovery'),siteShared:t('공통 접촉 위치 수','Shared positions'),siteNative:t('참조 접촉 위치 수','Reference positions'),sitePartner:t('참조 상대 체인','Reference partner'),
+    targetRmsd:t('표적 RMSD (Å)','Target RMSD (Å)'),siteRmsd:t('관심 부위 RMSD (Å)','Site RMSD (Å)'),
+    binderRmsd:'VHH RMSD (Å)',fnat:t('접촉 회복률','Native contact fraction'),dockQ:'DockQ',
+    iRmsd:'iRMSD (Å)',lRmsd:'LRMSD (Å)',recovered:t('회복 쌍','Recovered pairs'),nativePairs:t('참조 쌍','Native pairs'),
+    targetCount:t('표적 대응 수','Target matched'),binderCount:t('VHH 대응 수','VHH matched'),siteCount:t('관심 부위 대응 수','Site matched'),
+    contacts:t('접촉 쌍','Contact pairs'),cdrPairs:t('CDR 접촉 쌍','CDR pairs'),frameworkPairs:t('FR 접촉 쌍','Framework pairs'),
+    cdrFraction:t('CDR 쌍 비율','CDR pair fraction'),cdrSites:t('CDR이 닿은 관심 잔기','Site residues touching CDRs'),
+    alpha:t('나선 잔기 수','Helical residues'),referenceAlpha:t('참조 나선 잔기 수','Reference helical residues'),
+    spanRmsd:t('막관통 RMSD (Å)','TM RMSD (Å)'),outsideSequencePairs:t('외측 구간 쌍','Exterior segment pairs'),
+    insideSequencePairs:t('내측 구간 쌍','Interior segment pairs'),tmPairs:t('막관통 구간 쌍','TM segment pairs'),
+    intrusion:t('막 내부 VHH Cα 수','VHH Cα in slab'),exteriorPairs:t('막 외측 쌍','Exterior pairs'),
+    interiorPairs:t('막 내측 쌍','Interior pairs'),exteriorCdrSitePairs:t('막 외측 CDR·관심 부위 쌍','Exterior CDR–site pairs'),
+    jaccard:t('접촉 위치 일치도','Contact Jaccard')
+  });
+  const refKeys=['targetRmsd','siteRmsd','binderRmsd','fnat','dockQ','recovered','nativePairs','siteRecovery','siteShared','siteNative','sitePartner','targetCount','siteCount','binderCount','iRmsd','lRmsd'];
+  const tmKeys=['spanRmsd','referenceAlpha','intrusion','exteriorPairs','interiorPairs','exteriorCdrSitePairs'];
+  const modelKeys=['cdrSites','cdrPairs','frameworkPairs','cdrFraction','contacts'];
+  const zoneKeys=['alpha','outsideSequencePairs','insideSequencePairs','tmPairs'];
+  const poseKeys=['targetRmsd','binderRmsd','jaccard'];
+  function table(host,headings,rows,best={}) {
+    const region=node('div',null,'ncf-scroll'),tab=node('table'),head=node('thead'),h=node('tr'),body=node('tbody');
+    region.tabIndex=0;region.setAttribute('role','region');region.setAttribute('aria-label',host.lastElementChild?.textContent||headings[0]);
+    for(const key of headings){const th=node('th',key);th.scope='col';h.append(th);}
+    head.append(h);
+    for(const values of rows) {
+      const tr=node('tr');
+      values.forEach((v,i)=>{
+        const win=best[i]!=null&&best[i]===v;
+        tr.append(node('td',(win?'◆ ':'')+display(v),win?'ncf-best':''));
+      });
+      body.append(tr);
+    }
+    tab.append(head,body);region.append(tab);host.append(region);
+  }
+  const scope=r=>r.scope==='complex'?t('동일 복합체','Same complex'):t('표적만','Target only');
+  function referenceLabel(d,r){return d.references[r.reference].name+' · '+r.model;}
+  async function workbook(d) {
+    const wb=new globalThis.NanoCoFoldWorkbook(),str=v=>v==null?na():Array.isArray(v)?display(v):v;
+    const m=metrics(),k=[...refKeys,...tmKeys],j=[...modelKeys,...zoneKeys];
+    const modelColumns=[t('후보','Candidate'),t('엔진','Engine'),'Seed',t('관측 ID','Observation ID')];
+    const identity=x=>[x.candidate,x.engine,x.seed,x.observation];
+    const compare=wb.addSheet(t('참조 비교','Reference'),[...modelColumns,t('참조','Reference'),t('범위','Scope'),t('표적 체인','Target chain'),t('VHH 체인','VHH chain'),...k.map(x=>m[x]),'SHA-256',t('참조 SHA-256','Reference SHA-256')]);
+    for(const r of d.comparisons){
+      const x=d.models[r.prediction];
+      compare.append([...identity(x),referenceLabel(d,r),scope(r),r.targetChain,r.binderChain,...k.map(key=>r[key]),x.sha256,d.references[r.reference].sha256].map(str));
+    }
+    const diag=wb.addSheet(t('모델과 자세','Models and poses'),[...modelColumns,...j.map(x=>m[x]),t('비교 모델','Compared to'),...poseKeys.map(x=>m[x]),'SHA-256',t('관심 위치','Site positions'),t('설정','Settings')]);
+    for(const x of d.models)diag.append([...identity(x),...j.map(key=>x[key]),null,null,null,null,x.sha256,x.sitePositions,JSON.stringify(d.settings)].map(str));
+    for(const r of d.poses)diag.append([...identity(d.models[r.left]),...j.map(()=>null),[...identity(d.models[r.right])].join(' · '),...poseKeys.map(key=>r[key]),d.models[r.left].sha256].map(str));
+    for(const err of d.errors)diag.append([err.candidate??d.models[err.prediction]?.candidate,reason(err.reason),null,err.observation||err.model]);
+    return wb.finish();
+  }
+
+  // A separate instance keeps all transformations out of the downloaded coordinates.
+  function coordinates(a,b,transform) {
+    const out=[];let id=0;
+    for(const [rs,chain] of [[a,'A'],[b,'B']]) {
+      rs.forEach((r,i)=>{
+        for(const [name,p] of r.atoms) {
+          if(!/^[A-Z0-9]{1,4}$/.test(name))continue;
+          const xyz=transform(p).map(v=>v.toFixed(3).padStart(8)).join('');
+          if(xyz.length!==24||++id>99999||i>=9999)throw Error('size');
+          out.push('ATOM  '+String(id).padStart(5)+' '+(' '+name).slice(0,4).padEnd(4)+' '+r.name+' '+chain+String(i+1).padStart(4)+'    '+xyz+'  1.00 20.00          '+name.replace(/^\d+/,'')[0].padStart(2));
+        }
+      });
+      if(rs.length)out.push('TER');
+    }
+    return out.join('\n')+'\nEND\n';
+  }
+  function overlay(host,result,signal) {
+    const {checkpoint:d,models,refs}=result;
+    const picker=node('div'),controls=node('div'),viewport=node('div',null,'ncf-canvas'),status=node('p');
+    const options=[['',t('첫 예측에 정렬','Align to first prediction')]];
+    d.comparisons.filter(r=>r.prediction===0).forEach(r=>options.push([r.reference+'|'+r.model,referenceLabel(d,r)]));
+    const selector=select(options,options[1]?.[0]||''),choices=[],engines=new Set();
+    d.models.forEach(x=>{
+      const box=input('checkbox');box.checked=engines.size<4&&!engines.has(x.engine);engines.add(x.engine);
+      choices.push(box);
+    });
+    picker.append(row(label(t('정렬 기준','Alignment reference'),selector)));
+    if(choices.length>1)picker.append(row(...choices.map((box,i)=>label(modelLabel(d.models[i]),box))));
+    let active=null,revision=0;
+    const clear=()=>{revision++;active?.dispose();active=null;controls.replaceChildren();viewport.replaceChildren();viewport.hidden=true;};
+    viewport.hidden=true;
+    signal.addEventListener('abort',clear,{once:true});
+    async function draw(){
+      clear();const generation=revision;
+      const picked=choices.map((c,i)=>c.checked?i:-1).filter(i=>i>=0);
+      if(!picked.length||picked.length>4){status.textContent=t('예측을 1~4개 선택하세요.','Choose 1–4 predictions.');return;}
+      status.textContent=t('3D를 준비합니다.','Loading 3D…');viewport.hidden=false;
+      const stale=()=>signal.aborted||revision!==generation;
+      let v;
+      try {
+        const mount=node('div');mount.style.cssText='position:absolute;inset:0';viewport.append(mount);
+        const mol=await globalThis.molstar.Viewer.create(mount,{extensions:[],layoutIsExpanded:false,layoutShowControls:false,
+          layoutShowRemoteState:false,layoutShowSequence:false,layoutShowLog:false,layoutShowLeftPanel:false,
+          viewportShowExpand:false,viewportShowToggleFullscreen:false,volumeStreamingDisabled:true,viewportBackgroundColor:'#ffffff'});
+        if(stale()){mol.dispose();return;}
+        active=v=new globalThis.NanoCoFoldResultViewer(mol,{});v.observeResize(mount);
+        const [idx,member]=selector.value.split('|'),ref=selector.value?refs[idx].find(r=>r.model===member):null;
+        const visible={},items=[];
+        function layer(key,text,color,checked=true) {
+          const box=input('checkbox');box.checked=checked;visible[key]=checked;
+          const item=label(text,box);item.style.borderBottom='3px solid #'+color.toString(16).padStart(6,'0');
+          box.onchange=()=>{visible[key]=box.checked;};
+          items.push(item);
+        }
+        const base=models[0];
+        const comparison=ref?S.compare(base,ref,d.references[idx]):null;
+        if(ref) {
+          const a=ref.chains.get(comparison.targetChain).residues,b=ref.chains.get(comparison.binderChain)?.residues||[];
+          const structure=await v.load(coordinates(a,b,p=>p),'pdb','Reference');
+          if(stale())return;
+          await v.component(structure,{},'native','Reference',0x5e6e80,'cartoon',0.5);
+          layer('native',t('참조','Reference'),0x5e6e80);
+        }
+        const colors=[0x007e84,0xc66821,0x6456a8,0x386cbe];
+        let cdr=false,site=false;
+        for(const [k,i] of picked.entries()) {
+          if(stale())return;
+          const m=models[i],name=modelLabel(d.models[i]),color=colors[k];
+          const aligned=ref?S.compare(m,ref,d.references[idx]):i===0?{transform:p=>p}:S.pose(m,base);
+          const structure=await v.load(coordinates(m.A,m.B,aligned.planeTransform||aligned.transform),'pdb',name);
+          if(stale())return;
+          const each='model'+i;
+          await v.component(structure,{auth_asym_id:'A'},each,name+' · target',color,'cartoon',0.58);
+          if(m.B.length)await v.component(structure,{auth_asym_id:'B'},each,name+' · VHH',color,'cartoon');
+          layer(each,name,color);
+          if(m.cdr) {
+            const items=m.B.flatMap((r,n)=>m.cdr.has(r.label)?[{auth_asym_id:'B',auth_seq_id:n+1}]:[]);
+            await v.component(structure,{items},'cdr'+i,'CDR',0x933b86,'ball-and-stick');cdr=true;
+          }
+          if(m.sites.size) {
+            const items=[...m.sites].map(n=>({auth_asym_id:'A',auth_seq_id:n+1}));
+            await v.component(structure,{items},'site'+i,'Site',0xd5335f,'ball-and-stick');site=true;
+          }
+        }
+        if(cdr)layer('loops','CDR',0x933b86);
+        if(site)layer('sites',t('관심 부위','Site'),0xd5335f);
+        if(comparison?.boundary) {
+          // Sample both oriented DUM planes as translucent points, keeping
+          // them separate from molecular chains and the metric calculations.
+          const points=ref.boundary.map(p=>({name:'GLY',atoms:new Map([['CA',p]])}));
+          const plane=await v.load(coordinates(points,[],p=>p),'pdb','Membrane');
+          await v.component(plane,{},'slab','Membrane',0x699ec1,'spacefill',0.24);
+          layer('slab',t('막 경계','Membrane planes'),0x699ec1);
+        }
+        if(stale())return;
+        const apply=()=>{
+          for(const i of picked){visible['cdr'+i]=!!visible.loops&&visible['model'+i];visible['site'+i]=!!visible.sites&&visible['model'+i];}
+          return v.layers(visible);
+        };
+        for(const item of items){
+          const box=item.querySelector('input'),old=box.onchange;
+          box.onchange=()=>{old();apply().catch(()=>{status.textContent=reason('viewer');});};
+        }
+        await apply();await v.fit();if(stale())return;
+        const png=button(t('고해상도 PNG','High-resolution PNG'),async()=>{
+          png.disabled=true;
+          try {
+            const helper=mol.plugin.helpers.viewportScreenshot;
+            helper.behaviors.values.next({...helper.values,resolution:{name:'full-hd',params:{}},format:{name:'png',params:{}}});
+            helper.behaviors.cropParams.next({...helper.behaviors.cropParams.value,auto:false});
+            const url=await helper.getImageDataUri();if(stale())return;
+            const link=node('a');link.download='structure_comparison.png';link.href=url;link.click();
+          }catch{status.textContent=reason('viewer');}finally{png.disabled=false;}
+        });
+        controls.append(row(...items),row(button(t('전체 보기','Fit all'),()=>v.fit()),png));
+        status.textContent=comparison?.boundary?t('막관통 구간 정렬 · 반투명 점은 막 경계입니다.','TM fit · translucent points mark the membrane.'):t('표적 Cα 정렬 · 흐린 색은 표적, 진한 색은 VHH입니다.','Target Cα fit · light target, solid VHH.');
+      }catch{if(!stale()){clear();status.textContent=reason('viewer');}}
+    }
+    const drawButton=button(t('3D 겹쳐 보기','Overlay in 3D'),draw);
+    picker.onchange=()=>{clear();status.textContent='';};
+    picker.append(row(drawButton));status.setAttribute('role','status');
+    host.append(picker,controls,status,viewport);
+  }
+  function render(host,result,signal){
+    const d=result.checkpoint,labels=metrics(),tm=d.settings.kind==='membrane';
+    const heading=s=>host.append(node('h4',s)),p=s=>host.append(node('p',s));
+    const eng=t('엔진 · Seed','Engine · Seed');
+    if(d.models.some(x=>x.engine==null||x.seed==null))p(t('— 표시는 엔진 또는 Seed 기록이 없다는 의미입니다.','A dash marks unrecorded engine or Seed information.'));
+    const dl=button(t('비교 Excel','Comparison Excel'),async()=>{
+      dl.disabled=true;
+      try{const blob=await workbook(d);if(!signal.aborted)save('structure_comparison.xlsx',blob);}
+      catch{p(reason('workbook'));}finally{dl.disabled=false;}
+    });
+    host.append(row(dl,button(t('비교 JSON','Comparison JSON'),()=>save('structure_assessment.json',JSON.stringify(d,null,2)))));
+    if(d.errors.length){
+      const errors=node('details');
+      errors.append(node('summary',t('미평가 기록','Not assessed')+' · '+d.errors.length));
+      for(const e of d.errors)errors.append(node('p',[e.candidate||d.models[e.prediction]?.candidate,e.observation,d.references[e.reference]?.name,e.model,reason(e.reason)].filter(Boolean).join(' · ')));
+      host.append(errors);
+    }
+    if(d.comparisons.length) {
+      heading(t('참조 구조와 비교','Reference comparison'));
+      p(t('RMSD가 작을수록 위치가 가깝습니다. 접촉 회복률과 DockQ는 높을수록 참조와 비슷합니다.','Lower RMSD means closer positions. Higher contact recovery and DockQ mean greater agreement.'));
+      const keys=[...refKeys,...(tm?tmKeys:[])];
+      const byRef=new Map();
+      // Summarize each ensemble separately. A reference with more NMR
+      // frames cannot outweigh a second independent reference.
+      if(d.references.some(r=>r.frames>1)){
+        const keys=['targetRmsd','siteRmsd',...(tm?['spanRmsd']:[]),'binderRmsd','dockQ'];
+        const summary=[];
+        for(const [j,ref] of d.references.entries()){
+          for(const [i,model] of d.models.entries()){
+            const records=d.comparisons.filter(x=>x.prediction===i&&x.reference===j);
+            if(!records.length)continue;
+            const spread=key=>{
+              const vals=records.map(r=>r[key]).filter(Number.isFinite).sort((a,b)=>a-b);
+              const n=vals.length;
+              if(!n)return null;
+              return display((vals[Math.floor(n/2)]+vals[Math.floor((n-1)/2)])/2)+' ('+display(vals[0])+'–'+display(vals[n-1])+') · '+n;
+            };
+            summary.push([modelLabel(model),ref.name,...keys.map(spread)]);
+          }
+        }
+        p(t('참조별 중앙값 (최소–최대) · 평가한 모델 수','Median (min–max) · assessed models per reference'));
+        table(host,[eng,t('참조','Reference'),...keys.map(k=>labels[k])],summary);
+      }
+      for(const r of d.comparisons){
+        const id=JSON.stringify([r.reference,r.model]);
+        if(!byRef.has(id))byRef.set(id,[]);byRef.get(id).push(r);
+      }
+      if(byRef.size>1)p(t('참조별로 모든 모델을 표시합니다.','All reference models are shown.'));
+      let highlighted=false;
+      for(const group of byRef.values()) {
+        const label=referenceLabel(d,group[0]),best={};
+        const head=[eng,t('비교 범위','Scope'),...keys.map(k=>labels[k])];
+        if(byRef.size===1){
+          keys.forEach((key,k)=>{
+            if(!['targetRmsd','siteRmsd','binderRmsd','dockQ','fnat','spanRmsd'].includes(key))return;
+            const values=group.map(r=>r[key]).filter(Number.isFinite);
+            if(values.length<2||new Set(values).size===1)return;
+            best[k+2]=['fnat','dockQ'].includes(key)?Math.max(...values):Math.min(...values);highlighted=true;
+          });
+          p(label);
+          table(host,head,group.map(r=>[modelLabel(d.models[r.prediction]),scope(r),...keys.map(k=>r[k])]),best);
+        }
+      }
+      if(byRef.size>1)table(host,[eng,t('참조 · 모델','Reference · model'),t('범위','Scope'),...keys.map(k=>labels[k])],
+        [...byRef.values()].flatMap(g=>g.map(r=>[modelLabel(d.models[r.prediction]),referenceLabel(d,r),scope(r),...keys.map(k=>r[k])])));
+      if(highlighted)p(t('◆ 같은 참조에서 지표별로 가장 가까운 값입니다.','◆ Closest agreement per metric for this reference.'));
+      if(d.comparisons.some(x=>x.scope==='target'))p(t('VHH가 다르면 참조 VHH 체인을 직접 지정해 표적 접촉 위치만 비교하세요.','For a different VHH, select its reference chain to compare target footprints only.'));
+    } else if(!d.references.length)p(t('참조가 없어 예측 간 차이와 접촉만 표시합니다.','Without a reference, only prediction differences and contacts are shown.'));
+    if(d.poses.length) {
+      heading(t('같은 서열의 예측 간 차이','Differences between predictions of the same sequence'));
+      table(host,[eng,t('비교 모델','Compared to'),...poseKeys.map(k=>labels[k])],d.poses.map(r=>[modelLabel(d.models[r.left]),modelLabel(d.models[r.right]),...poseKeys.map(k=>r[k])]));
+    }
+    heading(t('모델별 접촉','Contacts by model'));
+    const mk=[...modelKeys,...(tm?zoneKeys:[])];
+    table(host,[eng,...mk.map(k=>labels[k])],d.models.map(m=>[modelLabel(m),...mk.map(k=>m[k])]));
+    p(t('5 Å 이내의 잔기 쌍을 셉니다. CDR 비율은 전체 접촉 쌍 중 CDR이 차지하는 몫입니다.','Residue pairs within 5 Å. CDR fraction counts pairs, not surface area.'));
+    if(tm)p(t('내·외측 구간은 서열 기준입니다. 막 경계와 외측 방향이 확인된 경우에만 3D 위치를 표시합니다.','Segments follow sequence topology. Spatial counts require verified membrane boundaries and orientation.'));
+    overlay(host,result,signal);
+  }
+
+  const instances=new WeakMap(),preferences=new WeakMap();
+  const initial=()=>({kind:'unspecified',start:'',end:'',outside:'',sites:'',refs:[],id:''});
+  function positions(s){
+    const result=new Set();
+    for(const term of s.trim().replace(/[–—]/g,'-').split(/[\s,]+/).filter(Boolean)) {
+      if(!/^[1-9]\d{0,5}(-[1-9]\d{0,5})?$/.test(term))throw Error('sites');
+      const [a,b=a]=term.split('-').map(Number);
+      if(a>b||b>50000)throw Error('sites');
+      for(let i=a;i<=b;i++)result.add(i);
+    }
+    return [...result].sort((a,b)=>a-b);
+  }
+  function unmount(host){
+    if(!host)return;
+    instances.get(host)?.();instances.delete(host);host.replaceChildren();
+  }
+  function mount(host,config={}) {
+    if(!host)return ()=>{};
+    unmount(host);
+    if(!document.querySelector('style[data-ncf-comparison]')){
+      const sheet=node('style',style);sheet.dataset.ncfComparison='';document.head.append(sheet);
+    }
+    const setup=!config.data,scope=config.scope||'',prev=preferences.get(host);
+    const form=prev?.scope===scope?prev.form:initial();
+    preferences.set(host,{form,scope});
+    const shell=node('details',null,'ncf-panel'),title=node('summary'),body=node('div',null,'ncf-body');
+    shell.dataset.i18nIgnore='';shell.append(title,body);host.append(shell);
+    let controller=null,output=null,displayController=null,alive=true,openBefore=false;
+    const status=node('p'),results=node('div');status.setAttribute('role','status');
+    function reset(){
+      controller?.abort();displayController?.abort();controller=null;output=null;
+      results.replaceChildren();status.textContent='';status.className='';
+    }
+    const showError=e=>{if(alive){status.className='ncf-error';status.textContent=reason(e.message);}};
+    function displayResult(){
+      displayController?.abort();displayController=new AbortController();
+      results.replaceChildren();render(results,output,displayController.signal);
+    }
+    function settings() {
+      const tm=form.kind==='membrane';
+      const start=tm&&form.start?Number(form.start):null,end=tm&&form.end?Number(form.end):null;
+      if(tm&&(start||end)&&!(Number.isInteger(start)&&Number.isInteger(end)&&start>=1&&end>start))throw Error('span');
+      return {kind:form.kind,start,end,outside:tm?form.outside:'',sites:positions(form.sites)};
+    }
+    async function addReference(name,content,source='local',opts={}) {
+      const frames=S.parse(content),sha256=await S.sha(content);
+      if(!alive)return;
+      if(opts.sha256&&sha256!==opts.sha256)throw Error('referenceHash');
+      const ids=[...frames[0].chains.keys()];
+      if(form.refs.length>=12||form.refs.reduce((n,r)=>n+r.content.length,0)+content.length>64*1024*1024)throw Error('size');
+      form.refs.push({name:String(name),content,source,ids,sha256,frames:frames.length,hasBoundary:!!frames[0].boundary.length,
+        target:ids.includes(opts.target)?opts.target:'',binder:ids.includes(opts.binder)?opts.binder:'',oriented:opts.oriented===true&&!!frames[0].boundary.length});
+    }
+    function draw(){
+      if(!alive)return;
+      const active=!!controller;const lang=document.documentElement.lang;
+      title.textContent=setup?t('구조 비교 설정 (선택)','Structure comparison settings (optional)'):t('구조 비교','Compare structures')+' · '+config.data.candidate_id;
+      body.replaceChildren();
+      const note=node('p',setup?t('설정 파일을 저장한 뒤 결과에서 열어 주세요. 예측 입력과 별도로 사용합니다.','Save these settings and open them in Results. They stay separate from prediction inputs.'):t('같은 서열의 저장된 예측을 비교합니다. 참조 파일은 이 창에서만 읽습니다.','Compare saved predictions of the same sequence. Reference files stay in this window.'));
+      body.append(note);
+      const fields=node('div');
+      function bind(control,key,refresh=false,obj=form) {
+        control.addEventListener(control.tagName==='SELECT'||control.type==='checkbox'?'change':'input',()=>{
+          reset();obj[key]=control.type==='checkbox'?control.checked:control.value;if(refresh)draw();
+        });return control;
+      }
+      const kind=bind(select([['unspecified',t('미지정','Unspecified')],['general',t('일반 단백질','General protein')],['membrane',t('막단백질','Membrane protein')]],form.kind),'kind',true);
+      const sites=bind(input('text',form.sites,t('비우면 저장된 결합 부위','Use saved sites if blank')),'sites');
+      fields.append(row(label(t('표적 유형','Target type'),kind),label(t('관심 잔기 (예 25–29)','Site positions (e.g. 25–29)'),sites)));
+      if(form.kind==='membrane') {
+        const start=bind(input('number',form.start),'start'),end=bind(input('number',form.end),'end');
+        start.min=end.min='1';
+        const outside=bind(select([['',t('모름','Unknown')],['N',t('N 말단','N-terminus')],['C',t('C 말단','C-terminus')]],form.outside),'outside');
+        fields.append(row(label(t('막관통 시작','TM start'),start),label(t('막관통 끝','TM end'),end),label(t('세포 밖 말단','Exterior terminus'),outside)));
+      }
+      fields.append(node('p',t('번호는 예측 표적의 첫 잔기부터 1로 셉니다.','Positions start at 1 in the predicted target.')));
+      const local=input('file');local.multiple=true;local.accept='.pdb,.cif,.mmcif,.ent,.json';
+      local.onchange=async()=>{
+        const files=Array.from(local.files);reset();local.disabled=true;
+        const previous={...form,refs:form.refs.slice()};
+        try {
+          for(const file of files){
+            if(file.size>96*1024*1024)throw Error('size');
+            const text=await file.text();if(!alive)return;
+            if(file.name.toLowerCase().endsWith('.json')){
+              const doc=JSON.parse(text);
+              if(files.length!==1||doc.version!==S.version||!doc.settings||!Array.isArray(doc.references)||!doc.references.every(r=>typeof r.content==='string'))throw Error('state');
+              const p=doc.settings;
+              if(!['general','membrane','unspecified'].includes(p.kind)||!['N','C',''].includes(p.outside)||!Array.isArray(p.sites))throw Error('state');
+              Object.assign(form,{kind:p.kind,start:p.start||'',end:p.end||'',outside:p.outside,sites:p.sites.join(','),refs:[]});
+              settings();
+              for(const r of doc.references)await addReference(r.name,r.content,r.source,r);
+            }else await addReference(file.name,text);
+          }
+        }catch(e){Object.assign(form,previous);showError(e);}
+        draw();
+      };
+      fields.append(row(label(t('참조 파일 또는 설정 열기','Open reference files or settings'),local)));
+      if(config.fetchPdb){
+        const id=bind(input('text',form.id,'4KRL'),'id');id.maxLength=4;
+        const add=button(t('PDB 불러오기','Load PDB'),async()=>{
+          const code=id.value.trim().toUpperCase();
+          if(!/^[0-9][A-Z0-9]{3}$/.test(code)){showError(Error('pdb'));return;}
+          reset();add.disabled=true;status.textContent=t('참조를 불러옵니다.','Loading reference…');
+          try{
+            const content=await config.fetchPdb(code);
+            if(!alive)return;
+            await addReference(code,content,'https://files.rcsb.org/download/'+code+'.cif');form.id='';reset();draw();
+          }catch{showError(Error('pdb'));}finally{add.disabled=false;}
+        });
+        fields.append(row(label(t('PDB ID (RCSB 조회)','PDB ID (RCSB lookup)'),id),add));
+      }
+      for(const [i,r] of form.refs.entries()){
+        const entries=[['',t('자동','Auto')],...r.ids.map(id=>[id,id])];
+        const line=row(node('strong',r.name+' · '+r.frames+' '+t('모델',r.frames===1?'model':'models')),
+          label(t('참조 표적 체인','Reference target'),bind(select(entries,r.target),'target',false,r)),
+          label(t('참조 VHH 체인','Reference VHH'),bind(select(entries,r.binder),'binder',false,r)),
+          button(t('제거','Remove'),()=>{reset();form.refs.splice(i,1);draw();}));
+        fields.append(line);
+        if(form.kind==='membrane'&&r.hasBoundary) {
+          const box=input('checkbox');box.checked=r.oriented;
+          fields.append(row(label(t('막 방향과 DUM 경계를 확인했습니다.','I verified membrane orientation and DUM boundaries.'),bind(box,'oriented',false,r))));
+        }
+      }
+      const exportSettings=button(t('설정 저장','Save settings'),()=>{
+        try{save('structure_settings.json',JSON.stringify({version:S.version,settings:settings(),references:form.refs}));}catch(e){showError(e);}
+      });
+      const clearBtn=button(t('초기화','Reset'),()=>{reset();Object.assign(form,initial());draw();});
+      const actions=row(exportSettings,clearBtn);
+      if(!setup){
+        const run=button(t('저장 구조 비교','Compare saved structures'),async()=>{
+          reset();const ac=new AbortController();controller=ac;draw();
+          try{
+            const first={...config.data,sequence:config.sequence};
+            const entries=S.candidates(first,config.rows||[],config.entries||[]);
+            const inputs=[first,...entries.map(entry=>({entry,load:async()=>{
+              const data=await config.load(entry);
+              return {...data,sequence:config.rows.find(r=>r.candidate_id===entry.candidate_id)?.sequence};
+            }}))];
+            const out=await S.run({inputs,references:form.refs,settings:settings(),source:config.source,signal:ac.signal,
+              progress:(n,total)=>{if(!ac.signal.aborted)status.textContent=t('비교 중 ','Comparing ')+n+' / '+total;}});
+            if(ac.signal.aborted||!alive)return;
+            output=out;status.textContent='';
+          }catch(e){if(!ac.signal.aborted)showError(e);}
+          finally{if(controller===ac){controller=null;draw();}}
+        });
+        run.className='ncf-action';actions.prepend(run);
+      }
+      if(active){
+        for(const n of [...fields.querySelectorAll('input,select,button'),...actions.querySelectorAll('button')])n.disabled=true;
+        actions.append(button(t('비교 취소','Cancel comparison'),()=>{reset();draw();}));
+      }
+      body.append(fields,actions);
+      if(form.refs.length)body.append(node('p',t('설정 파일에는 선택한 참조 좌표가 포함됩니다.','Saved settings include the selected reference coordinates.')));
+      body.append(status,results);
+      if(output)displayResult();
+      shell.lang=lang;
+    }
+    const observer=new MutationObserver(()=>{if(shell.lang!==document.documentElement.lang)draw();});
+    observer.observe(document.documentElement,{attributes:true,attributeFilter:['lang']});
+    const cleanup=()=>{alive=false;reset();observer.disconnect();};
+    instances.set(host,cleanup);
+    shell.ontoggle=()=>{if(shell.open&&!openBefore){draw();openBefore=true;}};
+    draw();
+    return ()=>{if(instances.get(host)===cleanup)unmount(host);};
+  }
+  globalThis.NanoCoFoldComparison=Object.freeze({mount,unmount,workbook});
+})();
 </script><script>/* Shared browser/offline explorer. Data is displayed with textContent, not HTML injection. */
 "use strict";
 /** Display recorded prediction seeds without changing saved rows or inferring defaults. */
@@ -6704,7 +7724,27 @@ function showVhhSequence(row) {
     saveBlob(new Blob([`>${header}\n${sequence}\n`], {type:"text/plain;charset=utf-8"}), "VHH-" + filename + ".fasta");
   };
 }
+async function fetchComparisonReference(code) {
+  const response = await fetch("/api/comparison/reference/" + encodeURIComponent(code), {
+    headers: {"X-Platform-Token": window.PLATFORM_TOKEN},
+  });
+  if (!response.ok) throw Error("pdb");
+  return response.text();
+}
+function attachComparison(data) {
+  const panel = $("comparison-panel"), ui = window.NanoCoFoldComparison;
+  if (!ui || !panel || !data?.content || !data.target_chain) return;
+  const id = state.result.id, entries = offline ? window.NANOCOFOLD_OFFLINE.structures : state.observations;
+  ui.mount(panel, {data, scope:id, source:id, sequence:state.candidate.sequence, rows:state.rows,
+    fetchPdb:offline ? null : fetchComparisonReference,
+    entries:entries?.length ? entries : state.rows,
+    load:entry => offline ? offlineStructure(entry) : api(
+      "/api/results/"+encodeURIComponent(id)+"/structure?candidate_id="+encodeURIComponent(entry.candidate_id)+
+      (entry.observation_id ? "&observation_id="+encodeURIComponent(entry.observation_id) : "")),
+  });
+}
 function clearCandidate() {
+  window.NanoCoFoldComparison?.unmount($("comparison-panel"));
   state.candidate = null;
   showVhhSequence(null);
   state.structure = null;
@@ -7397,6 +8437,7 @@ function localizeEmptyPaeAnnotation() {
   Plotly.relayout(plot, {"annotations[0].text": I18N.value(I18N.term(text))});
 }
 async function loadStructure() {
+  window.NanoCoFoldComparison?.unmount($("comparison-panel"));
   if (!state.candidate) return;
   I18N.text($("vhh-structure-feedback"), "");
   setPaeErrorStatus(null);
@@ -7425,6 +8466,7 @@ async function loadStructure() {
       return;
     state.structure = offline && loaded ? {...loaded, pae: loaded.pae ? {...loaded.pae} : loaded.pae} : loaded;
     if (!state.structure) throw Error("이 후보의 구조는 보고서에 없습니다.");
+    attachComparison(state.structure);
     await renderStructure();
     if (request === state.structureRequest && $("vhh-structure-feedback").textContent === I18N.value(I18N.term("MolStar 구조가 준비될 때까지 기다리세요.")))
       I18N.text($("vhh-structure-feedback"), "");
@@ -8658,6 +9700,7 @@ function noviceComplexProteins() {
   return entries;
 }
 async function initNoviceFlow() {
+  window.NanoCoFoldComparison?.mount($("comparison-settings"), {fetchPdb:fetchComparisonReference});
   const host = $("view-input"), grid = host.querySelector(".grid"), [inputCard, settingsCard] = [...grid.children];
   const purposeCard = host.querySelector(".quickstart"), reviewCard = el("section", null, "card");
   purposeCard.id = "novice-purpose"; inputCard.id = "novice-input"; settingsCard.id = "novice-settings"; reviewCard.id = "novice-review";
