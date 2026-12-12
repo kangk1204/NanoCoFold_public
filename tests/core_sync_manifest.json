@@ -49,7 +49,7 @@
     "nanocofold/cascade.py": "a6062ad9aaa2e7a51d6dc3018d7e260c429c9b85af1448a7ce8f67efcb9250ed",
     "nanocofold/cli.py": "b55592ad35cc9e14d2bef0627b1864c9e90818d0f7ea85882715f6bac4b25578",
     "nanocofold/colabfold.py": "84b7b56081ac3c7e1ffa0490b4b6c8cbeccddc463083774bb488d18ac7abfc16",
-    "nanocofold/colabfold_msa.py": "917f9fa38140ce2e146237b71b1087d409bded4e4cbe0ff510d242c8f4de39fc",
+    "nanocofold/colabfold_msa.py": "b27fd803dcd1e27d846d2ca586ad589272cf3c2bbaed9c028a0009464db042f8",
     "nanocofold/colabfold_msa_acquire.py": "0ceb884cd1550ff09e7760c9cfdb0a261d982bd045f2d71ae05dc2304502eb83",
     "nanocofold/colabfold_msa_local.py": "f4a6c3df3204cc49311f236cdc2da26a59c32d18865b6ad74e70c93b60af7dae",
     "nanocofold/compact_screen.py": "2aced3c0ce3b21e82ebbce9ba39adaa38f49773426c2a5b01eda45b541d74367",
