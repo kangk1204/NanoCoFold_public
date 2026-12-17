@@ -248,6 +248,17 @@ def environment_scope(workspace: Path, cfg: dict, *, gpu: str | None = None) -> 
     return {"digest": hashlib.sha256(encoded.encode()).hexdigest(), "engines": engines}
 
 
+def check_wait_reason(job):
+    # Only send the reason code to the readiness panel. Reservations may
+    # belong to other users and never identify a job or a device here.
+    if job.get("phase") in {"waiting_for_gpu", "gpu_wait_timeout", "gpu_telemetry"}:
+        reason = (job.get("gpu_reading") or {}).get("reason")
+        if reason in ("setup", "diagnostics", "capacity", "exclusive", "admission",
+                      "policy", "utilization", "telemetry"):
+            return reason
+    return None
+
+
 def check_timing(job, now=None):
     import time
     active = job.get("state") in {"queued", "running", "cancelling"}
@@ -271,6 +282,7 @@ def readiness(workspace: Path, cfg: dict, store, *, gpu: str | None = None, rese
             continue
         passed = job.get("state") == "complete" and report.get("ok") is True
         return {"ready": passed, "scope": scope, "job_id": job["id"],
+                "wait_reason": check_wait_reason(job),
                 "state": job["state"], "phase": job.get("phase"), "timing": check_timing(job), "checked_at": job.get("finished"),
                 "diagnostics": report, "reason": "passed" if passed else "check_not_passed"}
     return {"ready": False, "scope": scope, "job_id": None, "reason": "not_checked"}

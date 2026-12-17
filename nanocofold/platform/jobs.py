@@ -25,6 +25,15 @@ ACTIVE = {"queued", "running", "cancelling"}
 PROFILES = set(INSTALL_PROFILES)
 
 
+# Only the short environment receipt can expire in the queue. Never time out
+# an analysis, its worker, or a diagnostic that has already started here.
+ENVIRONMENT_WAIT_LIMIT = 600
+
+
+def _environment_check(job):
+    return job["kind"] == "diagnostics" and job.get("environment_only") is True
+
+
 def cancellation_snapshot(job):
     """Stable attempt identity reviewed by a cancellation confirmation."""
     return {"job_id": job["id"], "state": job["state"], "pid": job.get("pid"),
@@ -918,6 +927,17 @@ class JobManager:
 
     def _gpu_wait(self, job, reading=None):
         now = time.time()
+        if _environment_check(job):
+            since = job.get("gpu_wait_since")
+            elapsed = (job.get("gpu_wait_seconds") or 0) + (max(0, now - since) if since is not None else 0)
+            if elapsed >= ENVIRONMENT_WAIT_LIMIT:
+                self.store.update(job["id"], expected_states={"queued"},
+                                  expected_history_length=len(job.get("history", [])),
+                                  state="failed", phase="gpu_wait_timeout", waiting_for=None,
+                                  gpu_reading=reading, gpu_wait_since=None, gpu_wait_seconds=elapsed,
+                                  error="환경 확인이 10분 안에 시작되지 않았습니다. 환경 확인을 다시 시작하세요.",
+                                  finished=now, can_resume=False)
+                return
         if reading and reading.get("reason") in {"telemetry", "policy"}:
             first = job.get("gpu_measurement_failed_at") or now
             if now - first >= 120:
@@ -946,17 +966,33 @@ class JobManager:
         with contextlib.ExitStack() as lifetime:
             gpu = job["gpu"]
             reading = None
-            if is_shared_analysis(job):
-                until, previous = self.gpu_retry.get(gpu, (0, None))
+            checking = _environment_check(job)
+            if is_shared_analysis(job) or checking:
+                # Retry per check. A previous analysis may have cached a denial
+                # just before a lock was released or this check was resubmitted.
+                retry_key = ("check", job["id"]) if checking else gpu
+                until, previous = self.gpu_retry.get(retry_key, (0, None))
                 if time.monotonic() < until:
                     self._gpu_wait(job, previous)
                     return False
                 reading, handles = lifetime.enter_context(shared_reservation(gpu, path.parent))
+                if checking and handles:
+                    # Serialize probes across workspaces and numeric/UUID aliases.
+                    # Do not unlock another worker or skip the memory reservation.
+                    guard = path.parent / ("gpu-" + reading["uuid"] + ".check.lock")
+                    guard_fd = os.open(guard, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+                    probe = lifetime.enter_context(os.fdopen(guard_fd, "r+b"))
+                    try:
+                        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        reading = {**reading, "reason": "diagnostics"}
+                    else:
+                        handles = [*handles, probe]
                 if reading["reason"]:
-                    self.gpu_retry[gpu] = (time.monotonic() + 10, reading)
+                    self.gpu_retry[retry_key] = (time.monotonic() + (3 if checking else 10), reading)
                     self._gpu_wait(job, reading)
                     return False
-                self.gpu_retry.pop(gpu, None)
+                self.gpu_retry.pop(retry_key, None)
                 lock = handles[0]
             else:
                 lock = lifetime.enter_context(path.open("a+"))
@@ -964,7 +1000,7 @@ class JobManager:
                 try:
                     fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    self._gpu_wait(job)
+                    self._gpu_wait(job, {"reason": "exclusive"})
                     return False
             identity = os.fstat(lock.fileno())
             with self.store.connect() as connection:
@@ -1161,14 +1197,25 @@ class JobManager:
                 self.store.update(identifier, expected_states={"running"}, expected_attempt=(job.get("pid"), job.get("process_stamp")), elapsed_seconds=elapsed, descendants=observed, **progress)
         jobs = self.store.list(states=ACTIVE)
         from .gpu_admission import is_shared_analysis
+        active_checks = {j["id"] for j in jobs if _environment_check(j) and j["state"] == "queued"}
+        for key in list(self.gpu_retry):
+            if isinstance(key, tuple) and key[1] not in active_checks:
+                self.gpu_retry.pop(key)
         exclusive = {job["gpu"] for job in jobs if job["state"] in {"running","cancelling"} and not is_shared_analysis(job)}
         occupied = {job["gpu"] for job in jobs if job["kind"] in {"analysis", "diagnostics"} and job["state"] in {"running", "cancelling"}}
         cpu_kinds = {job["kind"] for job in jobs if job["kind"] != "analysis" and job["state"] in {"running", "cancelling"}}
         for job in reversed(jobs):
             if job["state"] != "queued":
                 continue
-            if job["kind"] in {"analysis", "diagnostics"} and job["gpu"] in (exclusive if is_shared_analysis(job) else occupied):
-                self._gpu_wait(job)
+            if _environment_check(job):
+                reason = ("setup" if "setup" in cpu_kinds else
+                          "diagnostics" if "diagnostics" in cpu_kinds else
+                          "exclusive" if job["gpu"] in exclusive else None)
+                if reason:
+                    self._gpu_wait(job, {"reason": reason})
+                    continue
+            elif job["kind"] in {"analysis", "diagnostics"} and job["gpu"] in (exclusive if is_shared_analysis(job) else occupied):
+                self._gpu_wait(job, {"reason": "exclusive"})
                 continue
             if job.get("gpu_wait_since") is not None and ("setup" in cpu_kinds or job["kind"] in cpu_kinds):
                 self.store.update(job["id"], expected_states={"queued"}, expected_history_length=len(job.get("history", [])),
@@ -1183,6 +1230,8 @@ class JobManager:
             if not self._spawn(job):
                 continue
             if job["kind"] in {"analysis", "diagnostics"}:
+                if job["kind"] == "diagnostics":
+                    cpu_kinds.add("diagnostics")
                 occupied.add(job["gpu"])
                 if not is_shared_analysis(job):
                     exclusive.add(job["gpu"])

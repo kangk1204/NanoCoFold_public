@@ -3,6 +3,12 @@
 README 기본판은 영어입니다. 웹은 첫 방문 시 브라우저의 한국어·영어 설정을 따르며, 저장된 선택과 URL의 언어 지정이 우선합니다. README 상단에서 한국어판으로 이동할 수 있고, 플랫폼 및 새 오프라인 보고서는 English/한국어를 즉시 전환하고 선택을 저장합니다. 입력·후보 ID·서열·수치·원본 로그·설정은 번역하거나 변경하지 않습니다. 언어 전환 시 사본 수 입력·체인 체크박스·선택한 모델과 PAE를 유지합니다. (2026-10-15)
 
 
+## 0.4.8rc19 — 2026-12-17
+
+환경 확인은 다른 작업의 예약을 제외하고 GPU 여유가 있으면 바로 시작합니다. 대기 사유를 표시하고, 10분 동안 자리가 나지 않으면 대기 중인 점검만 종료합니다. 환경·설치에서 다시 시작할 수 있습니다. 분석과 기존 결과는 유지됩니다.
+
+Environment checks can share available GPU capacity with analyses. The UI explains the wait. If capacity remains unavailable for 10 minutes, only the waiting check expires. Retry from the environment page. Analyses and saved results are preserved.
+
 ## 0.4.8rc18 — 2026-12-13
 
 예전 구조 파일에서 가져온 Seed가 실행 설정에만 있으면 비교 화면과 Excel에 ‘설정값’으로 표시합니다. JSON에서는 모델 Seed와 설정값을 구분합니다.

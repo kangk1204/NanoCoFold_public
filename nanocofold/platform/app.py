@@ -849,7 +849,8 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
             if record.get("diagnostics"):
                 value["diagnostics"] = {"ok": record["diagnostics"].get("ok")}
         if record.get("environment_only"):
-            from .environment import check_timing
+            from .environment import check_timing, check_wait_reason
+            value["wait_reason"] = check_wait_reason(record)
             value["timing"] = check_timing(record)
         return present_metadata(value)
 

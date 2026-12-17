@@ -2,7 +2,7 @@
 
 [English](README.md) · **한국어**
 
-**[최신 소스](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · 계산 패키지 `0.4.8rc18`
+**[최신 소스](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · 계산 패키지 `0.4.8rc19`
 
 **구조 비교**　결과 탐색에서 후보를 선택하고 **구조 비교**를 펼치세요. 저장된 예측과 참조 구조를 겹쳐 보고 표를 Excel로 저장할 수 있습니다. [사용 방법](docs/STRUCTURE_COMPARISON.md)
 

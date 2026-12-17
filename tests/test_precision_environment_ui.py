@@ -151,3 +151,44 @@ def test_installation_help_matches_core_and_all_engine_profiles():
     assert not PROFILES["core"]
     assert {"boltz2", "chai1", "colabfold", "opendde"}.issubset(PROFILES["all"])
     assert "all에는 ColabFold와 OpenDDE를 포함한 네 예측 엔진" in help_text
+
+
+@pytest.mark.skipif(os.environ.get("NANOCOFOLD_BROWSER_TEST") != "1", reason="Real Chromium UI gate")
+def test_gpu_wait_reasons_follow_polling_and_expiry_in_both_languages(idle_platform):
+    from playwright.sync_api import expect, sync_playwright
+    app, url = idle_platform
+    presets = json.loads((ROOT / "nanocofold/_data/starter-presets.json").read_text())
+    payload = {"mode":"complex","config":presets["modes"]["complex"]["native_override"]}
+    job=post(app,url,"/api/environment/check",payload)
+    manager=app.state.jobs
+    manager._gpu_wait(job,{"reason":"capacity","uuid":"do-not-expose"})
+    status=post(app,url,"/api/environment/status",payload)
+    assert status["wait_reason"]=="capacity" and "do-not-expose" not in json.dumps(status)
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch()
+        page=browser.new_page(viewport={"width":390,"height":844})
+        errors=[]
+        page.on("pageerror",lambda exc: errors.append(str(exc)))
+        page.goto(url+"/?lang=ko")
+        expect(page.locator("body")).to_have_attribute("data-startup","ready")
+        page.locator('[data-view="environment"]').click()
+        message=page.locator("#environment-status")
+        button=page.locator("#diagnose-environment")
+        expect(message).to_contain_text("GPU 메모리")
+        expect(page.locator("#environment-timing")).to_contain_text("10분")
+        expect(button).to_be_disabled()
+        page.locator("#language-select").select_option("en")
+        expect(message).to_contain_text("free GPU memory")
+        manager._gpu_wait(manager.store.get(job["id"]),{"reason":"exclusive"})
+        expect(message).to_contain_text("exclusive use",timeout=10000)
+        manager.store.update(job["id"],gpu_wait_since=time.time()-601)
+        manager._gpu_wait(manager.store.get(job["id"]),{"reason":"exclusive"})
+        expect(message).to_contain_text("10 minutes",timeout=10000)
+        expect(button).to_be_enabled()
+        page.locator("#language-select").select_option("ko")
+        expect(message).to_contain_text("다시 시도")
+        button.click()
+        expect(button).to_be_disabled()
+        expect(message).to_contain_text("접수되었습니다")
+        assert manager.store.count()==2 and not errors
+        browser.close()
