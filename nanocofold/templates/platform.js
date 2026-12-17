@@ -239,7 +239,7 @@ function renderReportReasons(rows, mode) {
   else table($("exclusion-summary"), reasons.map(r => ({이유:r.label, 기록수:r.count, 기록코드:r.code})), ["이유", "기록수", "기록코드"]);
 }
 const phaseLabel = (phase) => ({
-  gpu_wait_timeout: "환경 확인 대기 종료", gpu_telemetry: "GPU 상태 확인 실패",
+  gpu_policy: "GPU 설정 확인 필요", gpu_wait_timeout: "환경 확인 대기 종료", gpu_telemetry: "GPU 상태 확인 실패",
   waiting_for_gpu: "GPU 대기", comparison_msa_search: "서열 정렬(MSA) 준비", starting: "시작 준비",
   input: "입력 준비", target: "표적 준비", prediction: "복합체 예측",
   design: "새 후보 생성", screen: "후보 비교", mature: "변이 후보 준비",
@@ -1476,6 +1476,8 @@ function environmentWaitMessage(reason) {
     capacity: "다른 작업의 예약분을 빼면 GPU 메모리가 부족합니다.",
     exclusive: "다른 작업이 GPU를 단독으로 사용하도록 예약했습니다.",
     admission: "서버가 다른 작업의 GPU 예약을 처리하고 있습니다.",
+    lock_path: "관리자에게 GPU 잠금 폴더의 경로와 쓰기 권한을 확인해 달라고 요청하세요.",
+    reservation_limit: "예약할 수 있는 GPU 메모리를 초과했습니다. 관리자에게 예약량 조정을 요청하세요.",
     policy: "GPU 메모리 예약 설정을 관리자에게 확인해 주세요.",
     utilization: "GPU 사용률이 높아 잠시 기다립니다.",
     telemetry: "GPU 상태를 읽지 못해 다시 확인 중입니다.",
@@ -1492,7 +1494,7 @@ function renderEnvironmentStatus() {
       ? I18N.concat([environmentTiming(env), " · ", I18N.term("환경 확인 대기 한도 10분")])
       : environmentTiming(env));
   }
-  I18N.text($("environment-status"), I18N.term(state.environmentSubmitting ? "환경 확인을 접수 중입니다."
+  const statusText = I18N.term(state.environmentSubmitting ? "환경 확인을 접수 중입니다."
     : waiting ? (env.state === "cancelling" ? "환경 확인을 취소하고 있습니다."
       : env.state === "running" ? "환경 점검 중입니다."
       : env.phase === "waiting_for_gpu" ? environmentWaitMessage(env.wait_reason)
@@ -1501,11 +1503,15 @@ function renderEnvironmentStatus() {
     : env.state === "cancelled" ? "환경 확인을 취소했습니다. 필요할 때 다시 시작하세요."
     : env.state === "interrupted" ? "환경 확인이 중단됐습니다. 다시 시작하세요."
     : env.phase === "gpu_wait_timeout" ? "환경 확인 시작을 기다리다가 10분이 지났습니다. 다시 시도해 주세요."
+    : env.phase === "gpu_policy" ? (env.wait_reason ? environmentWaitMessage(env.wait_reason) : "GPU 설정 확인 필요")
     : env.phase === "gpu_telemetry" ? (env.wait_reason === "policy" ? environmentWaitMessage("policy") : "GPU 상태를 읽지 못했습니다. 관리자에게 GPU 연결을 확인해 달라고 요청하세요.")
     : ready ? "환경 확인 완료 · 분석 준비하기를 누르세요."
     : state.environment?.reason === "status_unavailable" ? "환경 확인 기록을 불러오지 못했습니다. 잠시 후 다시 조회합니다. 기존 결과는 계속 열 수 있습니다."
     : state.environment?.reason === "check_not_passed" ? "환경 확인 미충족 · 세부 항목에서 필요한 설치를 확인하세요."
-    : "이 설정의 환경 확인 기록이 없습니다. 처음 한 번 환경 확인을 시작하세요."));
+    : "이 설정의 환경 확인 기록이 없습니다. 처음 한 번 환경 확인을 시작하세요.");
+  I18N.text($("environment-status"), !waiting && !state.environmentLoading && env.phase === "gpu_wait_timeout" && env.wait_reason
+    ? I18N.concat([statusText, " ", I18N.term("대기 사유"), " · ", I18N.term(environmentWaitMessage(env.wait_reason))])
+    : statusText);
   $("diagnose-environment").disabled = waiting || state.environmentLoading;
   $("environment-mode").disabled = state.environmentSubmitting;
   I18N.text($("diagnose-environment"), I18N.term(ready ? "환경 다시 확인" : "환경 확인 시작"));

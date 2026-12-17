@@ -169,3 +169,67 @@ def test_same_environment_in_different_accounts_is_not_joined(queue):
     assert a["id"] != b["id"]
     assert submit("Alpha")["id"] == a["id"]
     assert submit("Beta")["id"] == b["id"]
+
+
+def test_invalid_lock_root_is_terminal_and_does_not_starve_queue(queue, monkeypatch):
+    from nanocofold.platform.environment import check_wait_reason
+    first, second = check(queue), check(queue)
+    queue.store.update(first["id"], phase="waiting_for_gpu", gpu_wait_since=time.time()-81660,
+                       gpu_reading={"reason": "exclusive"})
+    with monkeypatch.context() as bad:
+        bad.setenv("NANOCOFOLD_GPU_LOCK_DIR", "relative")
+        queue._tick()
+    for job in (first, second):
+        row = queue.store.get(job["id"])
+        assert (row["state"], row["phase"], check_wait_reason(row)) == ("failed", "gpu_policy", "lock_path")
+        assert row["started"] is None and not row.get("waiting_for")
+    fresh = check(queue)
+    queue._tick()
+    assert queue.store.get(fresh["id"])["state"] == "running"
+
+
+@pytest.mark.parametrize("analysis", [False, True])
+def test_impossible_gpu_request_never_waits_for_more_memory(queue, monkeypatch, analysis):
+    job = check(queue)
+    if analysis:
+        queue.store.update(job["id"], kind="analysis", environment_only=False, mock=False)
+    monkeypatch.setenv("NANOCOFOLD_GPU_JOB_MIB", "30000")
+    monkeypatch.setattr(gpu_admission, "shared_snapshot", lambda gpu: (UUID,"0",32607,32600,0,{}))
+    queue._tick()
+    row = queue.store.get(job["id"])
+    assert (row["state"], row["phase"], row["started"]) == ("failed", "gpu_policy", None)
+    assert row["gpu_reading"]["reason"] == "reservation_limit"
+    assert row["can_resume"] is analysis
+
+
+def test_gpu_budget_ceiling_is_inclusive_and_transient_shortage_stays_queued():
+    budget = gpu_admission.reservation_budget
+    assert budget(32607, 32607, {}, {}, 29346)["reason"] is None
+    assert budget(32607, 32600, {}, {}, 29346)["reason"] == "capacity"
+    assert budget(32607, 32607, {}, {}, 29347)["reason"] == "reservation_limit"
+    assert budget(1024, 1024, {}, {})["reason"] == "reservation_limit"
+
+
+def test_deadline_is_checked_under_the_write_lock(queue, monkeypatch, tmp_path):
+    from contextlib import contextmanager
+    task = check(queue)
+    now = time.time()
+    queue.store.update(task["id"], gpu_wait_since=now - 599.5, phase="waiting_for_gpu",
+                       gpu_reading={"reason":"exclusive"})
+    connect = queue.store.connect
+    clock = [now]
+    @contextmanager
+    def delayed_write():
+        with connect() as con:
+            con.set_trace_callback(lambda sql: clock.__setitem__(0, now+1) if sql == "BEGIN IMMEDIATE" else None)
+            yield con
+    with monkeypatch.context() as mp:
+        mp.setattr(queue.store,"connect",delayed_write)
+        mp.setattr(jobs.time,"time",lambda: clock[0])
+        queue._tick()
+    row = queue.store.get(task["id"])
+    assert row["phase"] == "gpu_wait_timeout" and row["started"] is None
+    assert row["gpu_wait_seconds"] == 600.5 and row["gpu_reading"]["reason"] == "exclusive"
+    assert not queue.children
+    with gpu_admission.shared_reservation("0", tmp_path/"locks") as (reading, handles):
+        assert handles and reading["reservations"] == 0

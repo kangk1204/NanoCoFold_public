@@ -71,13 +71,14 @@ def reservation_budget(total, free, reservations, allocated, requested=None):
     """Count each active reservation at its greater of observed or reserved memory."""
     margin = max(1024, (total + 9) // 10)
     budget = min(6144, total - margin) if requested is None else requested
-    if budget <= 0:
-        raise ValueError("Invalid GPU memory budget")
+    # No running job can free the device's safety margin. A request above
+    # this ceiling needs a policy change, not another round of waiting.
+    impossible = budget <= 0 or budget > total - margin
     unallocated = sum(max(0, capacity - allocated.get(key, 0)) for key, capacity in reservations.items())
     headroom = max(0, free - unallocated - margin)
     return {
-        "reason": "capacity" if headroom < budget else None,
-        "job_mib": budget,
+        "reason": "reservation_limit" if impossible else ("capacity" if headroom < budget else None),
+        "job_mib": max(0, budget),
         "available_mib": headroom,
         "margin_mib": margin,
         "reservations": len(reservations),

@@ -188,9 +188,11 @@ def test_gpu_wait_reasons_follow_polling_and_expiry_in_both_languages(idle_platf
         manager.store.update(job["id"],gpu_wait_since=time.time()-601)
         manager._gpu_wait(manager.store.get(job["id"]),{"reason":"exclusive"})
         expect(message).to_contain_text("10 minutes",timeout=10000)
+        expect(message).to_contain_text("exclusive use")
         expect(button).to_be_enabled()
         page.locator("#language-select").select_option("ko")
         expect(message).to_contain_text("다시 시도")
+        expect(message).to_contain_text("단독")
         button.click()
         expect(button).to_be_disabled()
         expect(message).to_contain_text("접수되었습니다")
@@ -214,3 +216,29 @@ def test_concurrent_environment_requests_follow_one_active_check(idle_platform):
     assert retry["id"] != a["id"]
     manager.cancel(retry["id"])
     assert submit()["id"] != retry["id"]
+
+
+@pytest.mark.parametrize("reason,ko,en", [
+    ("lock_path", "잠금 폴더", "lock folder"),
+    ("reservation_limit", "예약량 조정", "reduce the reservation"),
+])
+@pytest.mark.skipif(os.environ.get("NANOCOFOLD_BROWSER_TEST") != "1", reason="Real Chromium UI gate")
+def test_gpu_configuration_failure_is_actionable_in_both_languages(idle_platform, reason, ko, en):
+    from playwright.sync_api import expect, sync_playwright
+    app, url = idle_platform
+    presets = json.loads((ROOT / "nanocofold/_data/starter-presets.json").read_text())
+    payload = {"mode": "complex", "config": presets["modes"]["complex"]["native_override"]}
+    job = post(app, url, "/api/environment/check", payload)
+    app.state.jobs._fail_gpu_policy(job, {"reason": reason}, "test")
+    assert post(app, url, "/api/environment/status", payload)["wait_reason"] == reason
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": 320, "height": 720})
+        page.goto(url + "/?lang=ko")
+        expect(page.locator("body")).to_have_attribute("data-startup", "ready")
+        page.locator('[data-view="environment"]').click()
+        expect(page.locator("#environment-status")).to_contain_text(ko)
+        expect(page.locator("#diagnose-environment")).to_be_enabled()
+        page.locator("#language-select").select_option("en")
+        expect(page.locator("#environment-status")).to_contain_text(en)
+        browser.close()

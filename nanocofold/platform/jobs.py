@@ -944,24 +944,32 @@ class JobManager:
             write_platform_status(terminal)
             return False
 
-    def _expire_check(self, job, now, reading):
+    @staticmethod
+    def _check_timeout(job, now, reading):
         if not _environment_check(job):
-            return False
+            return None
         since = job.get("gpu_wait_since")
         elapsed = (job.get("gpu_wait_seconds") or 0) + (max(0, now - since) if since is not None else 0)
         if elapsed < ENVIRONMENT_WAIT_LIMIT:
-            return False
+            return None
+        return dict(state="failed", phase="gpu_wait_timeout", waiting_for=None,
+                    gpu_reading=reading, gpu_wait_since=None, gpu_wait_seconds=elapsed,
+                    error="환경 확인이 10분 안에 시작되지 않았습니다. 환경 확인을 다시 시작하세요.",
+                    finished=now, can_resume=False)
+
+    def _fail_gpu_policy(self, job, reading, message):
         self.store.update(job["id"], expected_states={"queued"},
                           expected_history_length=len(job.get("history", [])),
-                          state="failed", phase="gpu_wait_timeout", waiting_for=None,
-                          gpu_reading=reading, gpu_wait_since=None, gpu_wait_seconds=elapsed,
-                          error="환경 확인이 10분 안에 시작되지 않았습니다. 환경 확인을 다시 시작하세요.",
-                          finished=now, can_resume=False)
-        return True
+                          state="failed", phase="gpu_policy", waiting_for=None,
+                          gpu_reading=reading, error=message, finished=time.time(),
+                          can_resume=job["kind"] == "analysis")
 
     def _gpu_wait(self, job, reading=None):
         now = time.time()
-        if self._expire_check(job, now, reading):
+        timeout = self._check_timeout(job, now, reading)
+        if timeout:
+            self.store.update(job["id"], expected_states={"queued"},
+                              expected_history_length=len(job.get("history", [])), **timeout)
             return
         if reading and reading.get("reason") in {"telemetry", "policy"}:
             first = job.get("gpu_measurement_failed_at") or now
@@ -998,8 +1006,13 @@ class JobManager:
             self.store.update(job["id"], expected_states={"queued"}, expected_history_length=len(job.get("history", [])), state="failed", phase="gpu_policy", error=str(exc),
                               finished=time.time(), can_resume=False)
             return False
-        path = gpu_lock_path(job["gpu"])
-        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            path = gpu_lock_path(job["gpu"])
+            path.parent.mkdir(parents=True, exist_ok=True)
+        except (ValueError, OSError):
+            self._fail_gpu_policy(job, {"reason": "lock_path"},
+                                  "관리자에게 GPU 잠금 폴더의 경로와 쓰기 권한을 확인해 달라고 요청하세요.")
+            return False
         from .gpu_admission import is_shared_analysis, shared_reservation
         with contextlib.ExitStack() as lifetime:
             gpu = job["gpu"]
@@ -1014,6 +1027,11 @@ class JobManager:
                     self._gpu_wait(job, previous)
                     return False
                 reading, handles = lifetime.enter_context(shared_reservation(gpu, path.parent))
+                if reading["reason"] == "reservation_limit":
+                    self.gpu_retry.pop(retry_key, None)
+                    self._fail_gpu_policy(job, reading,
+                                          "예약할 수 있는 GPU 메모리를 초과했습니다. 관리자에게 예약량 조정을 요청하세요.")
+                    return False
                 if checking and handles:
                     # Serialize probes across workspaces and numeric/UUID aliases.
                     # Do not unlock another worker or skip the memory reservation.
@@ -1040,10 +1058,6 @@ class JobManager:
                 except BlockingIOError:
                     self._gpu_wait(job, {"reason": "exclusive"})
                     return False
-            # A restart or slow measurement may cross the deadline even if
-            # the GPU is free now. ExitStack releases this attempt's handles.
-            if checking and self._expire_check(job, time.time(), job.get("gpu_reading")):
-                return False
             identity = os.fstat(lock.fileno())
             with self.store.connect() as connection:
                 connection.execute("BEGIN IMMEDIATE")
@@ -1051,7 +1065,16 @@ class JobManager:
                 current = json.loads(row["payload"])
                 if current["state"] != "queued" or len(current.get("history", [])) != len(job.get("history", [])):
                     return False
-                current.update(state="running", phase="starting", started=time.time(), finished=None, updated=time.time(),
+                # Waiting for the SQLite writer can itself cross the deadline.
+                # Decide using the locked row and the exact proposed start time.
+                now = time.time()
+                timeout = self._check_timeout(current, now, current.get("gpu_reading"))
+                if timeout:
+                    current.update(timeout, updated=now)
+                    connection.execute("UPDATE jobs SET state='failed',updated=?,payload=? WHERE id=?",
+                                       (now, json.dumps(current), current["id"]))
+                    return False
+                current.update(state="running", phase="starting", started=now, finished=None, updated=now,
                                waiting_for=None, gpu_reading=reading, gpu_lock={"path": str(path), "device": identity.st_dev,
                                                          "inode": identity.st_ino, "scope": "user_host"})
                 if current.get("gpu_wait_since") is not None:

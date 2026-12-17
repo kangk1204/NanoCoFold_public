@@ -251,10 +251,10 @@ def environment_scope(workspace: Path, cfg: dict, *, gpu: str | None = None) -> 
 def check_wait_reason(job):
     # Only send the reason code to the readiness panel. Reservations may
     # belong to other users and never identify a job or a device here.
-    if job.get("phase") in {"waiting_for_gpu", "gpu_wait_timeout", "gpu_telemetry"}:
+    if job.get("phase") in {"waiting_for_gpu", "gpu_wait_timeout", "gpu_telemetry", "gpu_policy"}:
         reason = (job.get("gpu_reading") or {}).get("reason")
         if reason in ("setup", "diagnostics", "capacity", "exclusive", "admission",
-                      "policy", "utilization", "telemetry"):
+                      "policy", "utilization", "telemetry", "lock_path", "reservation_limit"):
             return reason
     return None
 
