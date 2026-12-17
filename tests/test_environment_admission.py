@@ -124,3 +124,48 @@ def test_expired_check_does_not_overwrite_cancellation(queue):
     queue.cancel(task["id"])
     queue._gpu_wait(stale,{"reason":"exclusive"})
     assert queue.store.get(task["id"])["state"]=="cancelled"
+
+def test_after_restart_expired_check_cannot_start_when_lock_frees(queue, tmp_path):
+    task = check(queue)
+    queue._gpu_wait(task, {"reason":"exclusive"})
+    queue.store.update(task["id"], gpu_wait_since=time.time()-605)
+    restarted = jobs.JobManager(tmp_path)
+    restarted._tick()
+    row = restarted.store.get(task["id"])
+    assert (row["phase"],row["started"]) == ("gpu_wait_timeout",None)
+
+
+def test_legacy_check_without_wait_fields_gets_a_timer(queue):
+    task = check(queue)
+    import json
+    task.pop("gpu_wait_seconds")
+    task.update(phase="waiting_for_gpu",gpu_reading={"reason":"exclusive"})
+    with queue.store.connect() as con:
+        con.execute("UPDATE jobs SET payload=? WHERE id=?", (json.dumps(task),task["id"]))
+    queue._gpu_wait(task, task["gpu_reading"])
+    current = queue.store.get(task["id"])
+    assert current.get("gpu_wait_since") is not None and current.get("gpu_wait_seconds")==0
+    queue.store.update(task["id"],gpu_wait_since=time.time()-605)
+    queue._gpu_wait(queue.store.get(task["id"]),task["gpu_reading"])
+    assert queue.store.get(task["id"])["phase"] == "gpu_wait_timeout"
+
+
+def test_check_failure_clears_wait_and_preserves_current_reason(queue):
+    task = check(queue)
+    queue._gpu_wait(task,{"reason":"exclusive"})
+    queue.store.update(task["id"],gpu_measurement_failed_at=time.time()-123)
+    queue._gpu_wait(queue.store.get(task["id"]), {"reason":"policy"})
+    current = queue.store.get(task["id"])
+    assert current["phase"]=="gpu_telemetry"
+    assert current["gpu_reading"]["reason"]=="policy" and not current.get("waiting_for")
+
+
+def test_same_environment_in_different_accounts_is_not_joined(queue):
+    def submit(user):
+        return queue.create({"mode":"complex", "environment_only":True,
+                             "join_pending":True, "researcher":user},kind="diagnostics")
+    a = submit("Alpha")
+    b = submit("Beta")
+    assert a["id"] != b["id"]
+    assert submit("Alpha")["id"] == a["id"]
+    assert submit("Beta")["id"] == b["id"]

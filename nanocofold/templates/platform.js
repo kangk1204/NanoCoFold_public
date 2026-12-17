@@ -1498,6 +1498,8 @@ function renderEnvironmentStatus() {
       : env.phase === "waiting_for_gpu" ? environmentWaitMessage(env.wait_reason)
       : "환경 확인이 접수되었습니다. 점검 시작을 기다립니다.")
     : state.environmentLoading ? "환경 확인 기록을 불러오고 있습니다."
+    : env.state === "cancelled" ? "환경 확인을 취소했습니다. 필요할 때 다시 시작하세요."
+    : env.state === "interrupted" ? "환경 확인이 중단됐습니다. 다시 시작하세요."
     : env.phase === "gpu_wait_timeout" ? "환경 확인 시작을 기다리다가 10분이 지났습니다. 다시 시도해 주세요."
     : env.phase === "gpu_telemetry" ? (env.wait_reason === "policy" ? environmentWaitMessage("policy") : "GPU 상태를 읽지 못했습니다. 관리자에게 GPU 연결을 확인해 달라고 요청하세요.")
     : ready ? "환경 확인 완료 · 분석 준비하기를 누르세요."

@@ -947,6 +947,7 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
         payload = effective(request, await body(request))
         payload["researcher"] = request.state.researcher
         payload["environment_only"] = True
+        payload["join_pending"] = True
         return present_job(await asyncio.to_thread(manager.create, payload, kind="diagnostics"))
 
     @app.post("/api/environment/status")

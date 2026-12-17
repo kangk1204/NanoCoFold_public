@@ -487,12 +487,14 @@ class JobStore:
                             or current_identity.get("digest") != identity["digest"]
                             or current_identity.get("reusable") is not True):
                         raise ValueError("원본 결과가 다른 조건으로 재개되었습니다. 결과를 다시 확인한 후 제출하세요.")
+                    if source["state"] == "cancelling":
+                        raise ValueError("이전 작업을 취소하고 있습니다. 취소가 끝나면 다시 제출하세요.")
                     if job.get("submission_hash"):
                         connection.execute("INSERT INTO submission_links VALUES(?,?,?)", (job["id"], job["submission_hash"], source["id"]))
                     self._record_usage(connection, job, source)
                     return source
             if job["kind"] == "analysis" and job["state"] in ACTIVE and job.get("reuse_results") and identity.get("reusable"):
-                same = connection.execute("SELECT payload FROM jobs WHERE state IN ('queued','running','cancelling') AND kind='analysis' AND json_extract(payload,'$.execution_identity.digest')=? AND COALESCE(json_extract(payload,'$.researcher'),'')=? LIMIT 1",
+                same = connection.execute("SELECT payload FROM jobs WHERE state IN ('queued','running','cancelling') AND state!='cancelling' AND kind='analysis' AND json_extract(payload,'$.execution_identity.digest')=? AND COALESCE(json_extract(payload,'$.researcher'),'')=? LIMIT 1",
                                           (identity["digest"], job.get("researcher",""))).fetchone()
                 if same:
                     # Serialize simultaneous exact requests inside SQLite;
@@ -561,6 +563,13 @@ class JobManager:
     def create(self, payload: dict, *, kind: str = "analysis") -> dict:
         from .maintenance import maintenance_lock
         with maintenance_lock(self.workspace):
+            if kind == "diagnostics" and payload.get("environment_only") is True and payload.get("join_pending") is True:
+                # Serialize the status lookup and insertion across tabs and servers.
+                # This is a short submission lock, never held during a GPU check.
+                import fcntl
+                with (self.store.root / "environment-submit.lock").open("a+") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    return self._submit(payload, kind=kind)
             return self._submit(payload, kind=kind)
 
     def _submit(self, payload: dict, *, kind: str = "analysis") -> dict:
@@ -631,6 +640,17 @@ class JobManager:
             raise ValueError("실행 시간 한도는 0초 초과, 7일 이하여야 합니다.")
         if "reuse_results" in payload and type(payload["reuse_results"]) is not bool:
             raise ValueError("reuse_results는 true/false여야 합니다.")
+        scope = None
+        if kind == "diagnostics" and payload.get("environment_only") is True:
+            from .environment import environment_scope
+            scope = environment_scope(self.workspace, cfg, gpu=gpu)
+            if payload.get("join_pending") is True:
+                for pending in self.store.list(states={"queued", "running"}, kind="diagnostics"):
+                    if (_environment_check(pending) and pending.get("researcher") == payload.get("researcher")
+                            and pending.get("mock") == bool(cfg["run"].get("mock"))
+                            and pending.get("mode") == cfg["run"]["mode"]
+                            and pending.get("environment_scope") == scope):
+                        return pending
         run_dir = self.workspace / "runs" / identifier if kind == "analysis" else None
         folder.mkdir(parents=True, exist_ok=True)
         manifest = []
@@ -672,8 +692,7 @@ class JobManager:
         if kind == "diagnostics" and payload.get("environment_only") is True:
             job["environment_only"] = True
             job["gpu_wait_seconds"] = 0.0
-            from .environment import environment_scope
-            job["environment_scope"] = environment_scope(self.workspace, cfg, gpu=gpu)
+            job["environment_scope"] = scope
         if kind == "analysis":
             from .result_catalog import build_identity
             identity = build_identity(self.workspace, cfg, gpu)
@@ -925,32 +944,51 @@ class JobManager:
             write_platform_status(terminal)
             return False
 
+    def _expire_check(self, job, now, reading):
+        if not _environment_check(job):
+            return False
+        since = job.get("gpu_wait_since")
+        elapsed = (job.get("gpu_wait_seconds") or 0) + (max(0, now - since) if since is not None else 0)
+        if elapsed < ENVIRONMENT_WAIT_LIMIT:
+            return False
+        self.store.update(job["id"], expected_states={"queued"},
+                          expected_history_length=len(job.get("history", [])),
+                          state="failed", phase="gpu_wait_timeout", waiting_for=None,
+                          gpu_reading=reading, gpu_wait_since=None, gpu_wait_seconds=elapsed,
+                          error="환경 확인이 10분 안에 시작되지 않았습니다. 환경 확인을 다시 시작하세요.",
+                          finished=now, can_resume=False)
+        return True
+
     def _gpu_wait(self, job, reading=None):
         now = time.time()
-        if _environment_check(job):
-            since = job.get("gpu_wait_since")
-            elapsed = (job.get("gpu_wait_seconds") or 0) + (max(0, now - since) if since is not None else 0)
-            if elapsed >= ENVIRONMENT_WAIT_LIMIT:
-                self.store.update(job["id"], expected_states={"queued"},
-                                  expected_history_length=len(job.get("history", [])),
-                                  state="failed", phase="gpu_wait_timeout", waiting_for=None,
-                                  gpu_reading=reading, gpu_wait_since=None, gpu_wait_seconds=elapsed,
-                                  error="환경 확인이 10분 안에 시작되지 않았습니다. 환경 확인을 다시 시작하세요.",
-                                  finished=now, can_resume=False)
-                return
+        if self._expire_check(job, now, reading):
+            return
         if reading and reading.get("reason") in {"telemetry", "policy"}:
             first = job.get("gpu_measurement_failed_at") or now
             if now - first >= 120:
+                message = "GPU 상태를 120초 동안 확인하지 못했습니다. GPU 번호와 nvidia-smi를 확인하고 재개하세요."
+                if reading["reason"] == "policy":
+                    message = "GPU 메모리 예약 설정을 관리자에게 확인해 주세요."
+                elif _environment_check(job):
+                    message = "GPU 상태를 읽지 못했습니다. 관리자에게 GPU 연결을 확인해 달라고 요청하세요."
                 self.store.update(job["id"], expected_states={"queued"}, expected_history_length=len(job.get("history", [])),
-                                  state="failed", phase="gpu_telemetry", error="GPU 상태를 120초 동안 확인하지 못했습니다. GPU 번호와 nvidia-smi를 확인하고 재개하세요.", finished=now, can_resume=job["kind"]=="analysis")
+                                  state="failed", phase="gpu_telemetry", waiting_for=None, gpu_reading=reading,
+                                  error=message, finished=now, can_resume=job["kind"]=="analysis")
                 return
             self.store.update(job["id"], expected_states={"queued"}, expected_history_length=len(job.get("history", [])), gpu_measurement_failed_at=first)
         elif job.get("gpu_measurement_failed_at"):
             self.store.update(job["id"], expected_states={"queued"}, expected_history_length=len(job.get("history", [])), gpu_measurement_failed_at=None)
-        if job.get("phase") != "waiting_for_gpu" or job.get("gpu_reading") != reading:
+        # Legacy queue entries may predate timing fields. Start measuring at
+        # first observation without inventing a wait for historical records.
+        timer = {}
+        if _environment_check(job):
+            if job.get("gpu_wait_seconds") is None:
+                timer["gpu_wait_seconds"] = 0.0
+            if job.get("gpu_wait_since") is None:
+                timer["gpu_wait_since"] = now
+        if timer or job.get("phase") != "waiting_for_gpu" or job.get("gpu_reading") != reading:
             self.store.update(job["id"], expected_states={"queued"}, expected_history_length=len(job.get("history", [])),
-                              phase="waiting_for_gpu", waiting_for="gpu", gpu_reading=reading,
-                              **({"gpu_wait_since": now} if "gpu_wait_seconds" in job and job.get("gpu_wait_since") is None else {}))
+                              phase="waiting_for_gpu", waiting_for="gpu", gpu_reading=reading, **timer)
 
     def _spawn_worker(self, job: dict) -> bool:
         import fcntl
@@ -1002,6 +1040,10 @@ class JobManager:
                 except BlockingIOError:
                     self._gpu_wait(job, {"reason": "exclusive"})
                     return False
+            # A restart or slow measurement may cross the deadline even if
+            # the GPU is free now. ExitStack releases this attempt's handles.
+            if checking and self._expire_check(job, time.time(), job.get("gpu_reading")):
+                return False
             identity = os.fstat(lock.fileno())
             with self.store.connect() as connection:
                 connection.execute("BEGIN IMMEDIATE")
@@ -1013,7 +1055,7 @@ class JobManager:
                                waiting_for=None, gpu_reading=reading, gpu_lock={"path": str(path), "device": identity.st_dev,
                                                          "inode": identity.st_ino, "scope": "user_host"})
                 if current.get("gpu_wait_since") is not None:
-                    current["gpu_wait_seconds"] += max(0, current["started"] - current.pop("gpu_wait_since"))
+                    current["gpu_wait_seconds"] = (current.get("gpu_wait_seconds") or 0) + max(0, current["started"] - current.pop("gpu_wait_since"))
                 if reading is not None:
                     # The primary shared lock uses the NVIDIA UUID, even when the user selected its index.
                     current["gpu_lock"]["path"] = str(path.parent / ("gpu-" + reading["uuid"] + ".lock"))

@@ -1,6 +1,6 @@
 # Update an existing installation
 
-Version **0.4.8rc19** keeps your jobs, results, engines and GPU settings.
+Version **0.4.8rc20** keeps your jobs, results, engines and GPU settings.
 
 If an environment check is stuck in the queue, cancel only that waiting check in **Jobs & logs**. Let analyses finish. After updating, retry the check in **Environment & setup**.
 
@@ -58,4 +58,4 @@ Approve public MSA sequence transfer once. Approval persists across single analy
 
 This update also fixes re-scoring of ColabFold and multi-engine results. To re-score an older analysis, first read [saved-analysis recovery](rescoring.en.md). Updating alone does not recalculate existing results.
 
-**Verify the update.** Check for `0.4.8rc19` and your previous jobs. New environment checks show GPU wait and check time separately. Old checks show an unrecorded GPU wait.
+**Verify the update.** Check for `0.4.8rc20` and your previous jobs. New environment checks show GPU wait and check time separately. Old checks show an unrecorded GPU wait.

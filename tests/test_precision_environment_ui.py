@@ -80,7 +80,11 @@ def test_pending_and_failed_environment_receipts_survive_reload(idle_platform):
                 expect(page.locator("#diagnose-environment")).to_be_enabled()
             expect(page.locator("#start-job")).to_be_disabled()
             page.locator("#language-select").select_option("ko")
+            if state in {"cancelled", "interrupted"}:
+                expect(page.locator("#environment-status")).to_contain_text("취소" if state == "cancelled" else "중단")
             page.locator("#language-select").select_option("en")
+            if state in {"cancelled", "interrupted"}:
+                expect(page.locator("#environment-status")).to_contain_text(state)
         browser.close()
     assert not any(path.endswith(("/api/jobs", "/api/diagnostics", "/api/environment/check")) for path in posts)
     assert len(app.state.jobs.store.list()) == 1
@@ -192,3 +196,21 @@ def test_gpu_wait_reasons_follow_polling_and_expiry_in_both_languages(idle_platf
         expect(message).to_contain_text("접수되었습니다")
         assert manager.store.count()==2 and not errors
         browser.close()
+
+
+def test_concurrent_environment_requests_follow_one_active_check(idle_platform):
+    from concurrent.futures import ThreadPoolExecutor
+    app, url = idle_platform
+    manager = app.state.jobs
+    def submit(gpu="0"):
+        return post(app, url, "/api/environment/check", {"mode":"complex", "gpu":gpu})
+    with ThreadPoolExecutor(2) as pool:
+        a, b = pool.map(submit, ("0","0"))
+    assert a["id"] == b["id"] and manager.store.count() == 1
+    manager.store.update(a["id"], state="running")
+    assert submit()["id"] == a["id"]
+    manager.cancel(a["id"])
+    retry = submit()
+    assert retry["id"] != a["id"]
+    manager.cancel(retry["id"])
+    assert submit()["id"] != retry["id"]

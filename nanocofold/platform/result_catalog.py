@@ -39,7 +39,7 @@ _NONNULL_SORT_FIELDS = {"created", "updated", "name", "mode", "retention", "stat
 _DISPLAY_FIELDS = ("run.name", "run.outdir", "target.name", "input_review.target_name")
 _CONTENT_FIELDS = INPUT_PATHS + (
     "design.framework", "design.boltzgen.scaffold", "score.ipsae.official_script",
-    "mature.antifold.model_path", "specificity.cleaved_pdb",
+    "mature.antifold.model_path",
     "input_review.residue_mapping_path", "input_review.mapping_path",
 )
 _HEX = re.compile(r"[0-9a-f]{64}\Z")

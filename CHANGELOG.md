@@ -3,6 +3,12 @@
 README 기본판은 영어입니다. 웹은 첫 방문 시 브라우저의 한국어·영어 설정을 따르며, 저장된 선택과 URL의 언어 지정이 우선합니다. README 상단에서 한국어판으로 이동할 수 있고, 플랫폼 및 새 오프라인 보고서는 English/한국어를 즉시 전환하고 선택을 저장합니다. 입력·후보 ID·서열·수치·원본 로그·설정은 번역하거나 변경하지 않습니다. 언어 전환 시 사본 수 입력·체인 체크박스·선택한 모델과 PAE를 유지합니다. (2026-10-15)
 
 
+## 0.4.8rc20 — 2026-12-17
+
+같은 환경 확인을 여러 탭에서 눌러도 점검은 한 번만 진행합니다. 서버를 다시 켜도 대기 한도를 지키며, 취소 중인 분석에 새 요청이 연결되는 문제를 고쳤습니다. 취소·중단과 GPU 설정 오류 안내도 구분했습니다. 절단형 대조 구조 파일을 중복 처리하던 결과 재사용 오류도 수정했습니다.
+
+Identical pending checks are shared across tabs for the same account. Waiting checks respect their deadline across restarts. New submissions skip cancelling jobs. The UI distinguishes cancellation, interruption and GPU settings errors. The result catalog now fingerprints the cleaved control input once.
+
 ## 0.4.8rc19 — 2026-12-17
 
 환경 확인은 다른 작업의 예약을 제외하고 GPU 여유가 있으면 바로 시작합니다. 대기 사유를 표시하고, 10분 동안 자리가 나지 않으면 대기 중인 점검만 종료합니다. 환경·설치에서 다시 시작할 수 있습니다. 분석과 기존 결과는 유지됩니다.
