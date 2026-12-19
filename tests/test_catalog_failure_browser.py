@@ -18,7 +18,7 @@ def browser_workspace(exception_app, tmp_path):
         "candidate_id,sequence,predictor_engine,final_eligible\n" +
         "".join(f"fixture_{i},ACDEFGHIK,boltz2,false\n" for i in range(30)))
     app.state.jobs.catalog.register(run.name, run)
-    return tmp_path, url
+    return tmp_path, url.rstrip("/")+"/#access="+app.state.start_key
 
 
 @pytest.fixture

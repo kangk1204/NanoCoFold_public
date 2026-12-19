@@ -56,6 +56,9 @@ def validate_handoff(run_dir: Path) -> dict:
     }
 
     cfg = _load_config(run_dir / "run_config.yaml", errors)
+    if cfg is not None and cfg_get(cfg, "run.mock", False):
+        _add(errors, "mock_order_blocked", "MOCK practice results cannot be used for ordering.")
+        return {"ok": False, "errors": errors, "warnings": warnings, **details}
     sheet = _load_synthesis(run_dir / "05_final" / "synthesis_plate_list.csv", errors)
     if sheet is not None:
         details["n_synthesis_rows"] = int(len(sheet))

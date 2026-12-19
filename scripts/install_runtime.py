@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import ctypes
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -222,6 +223,30 @@ def run_uv_installer(script, environment, *, timeout_seconds=UV_INSTALLER_TIMEOU
         raise subprocess.CalledProcessError(returncode, arguments)
 
 
+def install_error(error):
+    """Keep the exit code and avoid copying a command line into the receipt."""
+    if not isinstance(error, subprocess.CalledProcessError):
+        return str(error)
+    tool = Path(str(error.cmd[0])).name if isinstance(error.cmd, (tuple, list)) and error.cmd else ""
+    if tool == "curl":
+        reason = {
+            5: "PROXY · 프록시 이름을 확인하세요.",
+            6: "DNS · 서버 이름 조회에 실패했습니다.",
+            7: "CONNECT · 방화벽과 프록시 연결을 확인하세요.",
+            22: "HTTP 오류 · 앞선 curl 응답 코드를 확인하세요. 407이면 프록시 인증이 필요합니다.",
+            28: "TIMEOUT · 접속 경로와 서비스 상태를 확인하세요.",
+            35: "TLS · 보안 연결을 확인하세요.",
+            60: "TLS_CERT · 관리자에게 발급 기관과 사내 인증서 설정을 확인하세요.",
+        }.get(error.returncode, "앞선 curl 오류를 확인하세요.")
+        return f"curl: ({error.returncode}) {reason} docs/NETWORK.ko.md"
+    if tool == "uv":
+        return (f"uv 종료 코드 {error.returncode}. 앞선 오류를 확인하세요. UnknownIssuer가 보이면 "
+                "관리자에게 시스템 인증서 등록을 확인한 뒤 UV_SYSTEM_CERTS=true로 실행하세요. docs/NETWORK.ko.md")
+    if tool in {"sh", "python", "nvidia-smi"}:
+        return f"{tool} 종료 코드 {error.returncode}. 앞선 오류를 확인하세요."
+    return f"설치 명령 종료 코드 {error.returncode}. 앞선 오류를 확인하세요."
+
+
 def ensure_uv(environment):
     binary = shutil.which("uv", path=environment.get("PATH"))
     if binary:
@@ -237,10 +262,15 @@ def ensure_uv(environment):
         raise ValueError("기존 bootstrap uv 버전이 예상과 다릅니다. 파일을 보존했습니다.")
     if not shutil.which("curl", path=environment.get("PATH")):
         raise ValueError("uv 설치에 curl이 필요합니다. --skip-system-packages 없이 다시 설치하세요.")
+    expected = environment.get("NANOCOFOLD_UV_INSTALLER_SHA256")
+    if expected is not None and not re.fullmatch("[a-fA-F0-9]{64}", expected):
+        raise ValueError("NANOCOFOLD_UV_INSTALLER_SHA256에는 관리자가 검증한 64자리 SHA-256이 필요합니다.")
     with tempfile.TemporaryDirectory(prefix="nanocofold-uv-") as directory:
         script = Path(directory) / "install.sh"
         subprocess.run(["curl", "--proto", "=https", "--tlsv1.2", "-fLS", "--retry", "3", "--connect-timeout", "20", "--max-time", "120",
                         f"https://astral.sh/uv/{UV_VERSION}/install.sh", "-o", str(script)], check=True, env=environment)
+        if expected is not None and hashlib.sha256(script.read_bytes()).hexdigest() != expected.lower():
+            raise ValueError("uv 설치 스크립트 SHA-256 불일치. 스크립트를 실행하지 않았습니다.")
         run_uv_installer(
             script, {**environment, "UV_INSTALL_DIR": str(destination), "UV_NO_MODIFY_PATH": "1"},
             timeout_seconds=UV_INSTALLER_TIMEOUT_SECONDS,
@@ -257,6 +287,7 @@ def install(args):
     if args.check_host:
         print("설치·서열 전송·분석을 시작하지 않았습니다.")
         return
+    print("[네트워크] 사내망의 프록시·신뢰 인증서·허용 호스트 설정은 docs/NETWORK.ko.md를 확인하세요.", flush=True)
     workspace = args.workspace.expanduser().resolve()
     workspace.mkdir(parents=True, exist_ok=True)
     if (workspace / ".venv-dev").is_symlink():
@@ -314,17 +345,18 @@ def install(args):
             save(ROOT / ".nanocofold/install-location.json", location)
             print("[설치 완료] bash start.sh\n설치 확인은 분석 완료를 뜻하지 않습니다. README의 공개 예제로 계산을 시작하세요.", flush=True)
         except BaseException as exc:
-            receipt.update(status="interrupted" if isinstance(exc, KeyboardInterrupt) else "failed", finished_utc=now(), error=str(exc))
+            receipt.update(status="interrupted" if isinstance(exc, KeyboardInterrupt) else "failed", finished_utc=now(), error=install_error(exc))
             save(attempt, receipt)
             raise
 
 
 if __name__ == "__main__":
+    os.umask(0o077)
     try:
         install(parser().parse_args())
     except KeyboardInterrupt:
         print("\n설치 중단: 기존 파일과 설치 기록을 보존했습니다.", file=sys.stderr)
         sys.exit(130)
     except (OSError, ValueError, subprocess.SubprocessError, sqlite3.Error) as error:
-        print("[설치 오류] " + str(error), file=sys.stderr)
+        print("[설치 오류] " + install_error(error), file=sys.stderr)
         sys.exit(1)

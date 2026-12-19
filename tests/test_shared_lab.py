@@ -202,8 +202,13 @@ def test_queue_runs_two_analyses_and_releases_one_reservation(tmp_path, monkeypa
         return SimpleNamespace(pid=9999910+len(owned), poll=lambda: None)
     monkeypatch.setattr(module.subprocess, "Popen", spawn)
     monkeypatch.setattr(module, "process_stamp", lambda _pid: "fixture-birth")
+    monkeypatch.setattr(module, "descendants", lambda _pid: [])
     monkeypatch.setattr(manager, "_start_catalog_recovery", lambda: None)
     try:
+        manager._tick()
+        assert [manager.store.get(row["id"])["state"] for row in submitted] == ["running", "queued", "queued"]
+        manager._tick()
+        assert [manager.store.get(row["id"])["state"] for row in submitted] == ["running", "running", "queued"]
         manager._tick()
         first, second, third = [manager.store.get(row["id"]) for row in submitted]
         assert [x["state"] for x in (first,second,third)] == ["running","running","queued"]

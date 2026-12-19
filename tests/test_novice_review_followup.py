@@ -151,7 +151,7 @@ def test_browser_language_is_only_the_initial_fallback(supplied_server, locale, 
         if saved:
             context.add_init_script("localStorage.setItem('nanocofold.language', " + json.dumps(saved) + ")")
         page = context.new_page()
-        page.goto(url + query)
+        page.goto(url.split("#",1)[0] + query + "#" + url.split("#",1)[1])
         expect(page.locator("body")).to_have_attribute("data-startup", "ready")
         expect(page.locator("html")).to_have_attribute("lang", expected)
         expect(page.locator("#language-select")).to_have_value(expected)
@@ -166,7 +166,7 @@ def test_mode_specific_instructions_and_step_boundaries(supplied_server, languag
     with sync_playwright() as pw, pw.chromium.launch() as browser:
         page = browser.new_page()
         for i, mode in enumerate(["complex", "design", "screen", "mature"]):
-            page.goto(url + "?lang=" + language)
+            page.goto(url.split("#",1)[0] + "?lang=" + language + "#" + url.split("#",1)[1])
             expect(page.locator("body")).to_have_attribute("data-startup", "ready")
             page.locator(".novice-purpose-choice").nth(i).click()
             text = page.locator("#view-input > p.next-step").inner_text()

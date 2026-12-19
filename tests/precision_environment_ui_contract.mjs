@@ -82,3 +82,27 @@ test('minimal retention warning uses the translated DOM text only',()=>{
  assert.doesNotMatch(css,/#result-summary\[data-retention="minimal"\]::after\s*\{[^}]*content:/);
  assert.match(source,/summary\.retention === "minimal"\).*I18N\.term\("핵심 보관본/);
 });
+
+test('an idle environment tab follows a retry through scoped status without resubmitting',async()=>{
+ const f=fixture(), paths=[];
+ f.state.currentView='environment';
+ f.state.jobs=[{kind:'diagnostics',id:'old',mode:'complex',state:'cancelled'}];
+ f.api=async path=>{
+  paths.push(path);
+  return paths.length===1 ? {state:'cancelled',job_id:'old'} : {state:'queued',job_id:'retry'};
+ };
+ await f.refreshEnvironmentStatus();
+ f.state.jobs.unshift({kind:'analysis',mode:'complex',id:'analysis'},{kind:'diagnostics',mode:'mature',id:'other'});
+ await f.refreshIdleEnvironment();
+ assert.equal(paths.length,1);
+ f.state.jobs.unshift({kind:'diagnostics',mode:'complex',id:'retry',state:'queued'});
+ f.state.environmentLoading=true;
+ await f.refreshIdleEnvironment();
+ assert.equal(paths.length,1);
+ f.state.environmentLoading=false;
+ await f.refreshIdleEnvironment();
+ assert.equal(f.state.environmentJob,'retry');
+ assert.equal(f.$('diagnose-environment').disabled,true);
+ await f.refreshIdleEnvironment();
+ assert.deepEqual(paths,['/api/environment/status','/api/environment/status']);
+});

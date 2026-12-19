@@ -71,7 +71,7 @@ def supplied_server(tmp_path_factory):
         inherited = launch_environment.get("PYTHONPATH", "")
         launch_environment["PYTHONPATH"] = str(ROOT) + (os.pathsep + inherited if inherited else "")
     process = subprocess.Popen([sys.executable, "-m", "nanocofold", "serve", "--workspace", str(workspace),
-        "--port", str(port), "--no-browser"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=launch_environment, cwd=workspace)
+        "--port", str(port), "--no-browser"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=launch_environment, cwd=workspace)
     url = f"http://127.0.0.1:{port}/"
     try:
         for _ in range(200):
@@ -79,7 +79,10 @@ def supplied_server(tmp_path_factory):
                 if urllib.request.urlopen(url, timeout=.5).status == 200: break
             except OSError: time.sleep(.1)
         else: raise AssertionError("Supplied package server did not start")
-        yield workspace, url
+        import re as startup_re
+        link = next(line.decode().split("NanoCoFold: ",1)[1].strip() for line in process.stdout if b"NanoCoFold: http" in line)
+        assert startup_re.fullmatch(startup_re.escape(url)+r"#access=[a-zA-Z0-9_-]{40,}",link)
+        yield workspace, link
     finally:
         process.terminate()
         try: process.wait(timeout=10)
@@ -353,7 +356,7 @@ def test_candidate_without_structure_retires_caption_and_downloads(tmp_path, lan
         # An unevaluated structure does not prevent downloading its known sequence.
         with page.expect_download() as downloaded:
             page.locator("#save-vhh-sequence").click()
-        assert Path(downloaded.value.path()).read_text().splitlines() == [">unmodeled", "ACFDEFGHIK"]
+        assert Path(downloaded.value.path()).read_text().splitlines() == [">unmodeled MOCK_PRACTICE_ONLY_NO_PREDICTION_DO_NOT_ORDER", "ACFDEFGHIK"]
         page.get_by_role("button", name="evaluated", exact=True).click()
         page.wait_for_function("()=>Boolean(state.viewer?.viewer.plugin.canvas3d)", timeout=30000)
         expect(page.locator("#structure-source")).to_contain_text("evaluated")

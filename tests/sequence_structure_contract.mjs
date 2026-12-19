@@ -70,3 +70,30 @@ for (const surface of ['platform.js','platform_offline.html']) test(surface + ':
  get('vhh-sequence-value').onkeyup({key:'ArrowRight'});for(let n=0;n<5;n++)await Promise.resolve();
  assert.deepEqual(focused,['new','new']);assert.equal(reveals.length,1);
 });
+
+test('read-only residue navigation keeps its anchor across direction changes', () => {
+  const input = {value:'ACDE',selectionStart:4,selectionEnd:4,selectionDirection:'none',
+    setSelectionRange(a,b,direction) { this.selectionStart=a;this.selectionEnd=b;this.selectionDirection=direction; }};
+  function press(key,shiftKey=false,options={}) {
+    let prevented=false;
+    Viewer.moveSequenceCaret(input,{key,shiftKey,preventDefault(){prevented=true;},...options});
+    return [input.selectionStart,input.selectionEnd,prevented];
+  }
+  assert.deepEqual(press('Home'),[0,0,true]);
+  assert.deepEqual(press('ArrowRight'),[1,1,true]);
+  assert.deepEqual(press('ArrowRight',true),[1,2,true]);
+  assert.deepEqual(press('ArrowDown',true),[1,3,true]);
+  assert.deepEqual(press('ArrowLeft',true),[1,2,true]);
+  assert.deepEqual(press('Home',true),[0,1,true]);
+  assert.deepEqual(press('End',true),[1,4,true]);
+  assert.deepEqual(press('ArrowLeft'),[1,1,true]);
+  assert.deepEqual(press('End'),[3,3,true]);
+  assert.deepEqual(press('ArrowRight'),[3,3,true]);
+  assert.deepEqual(press('ArrowUp'),[2,2,true]);
+  assert.deepEqual(press('ArrowLeft',true),[1,2,true]);
+  assert.deepEqual(press('ArrowLeft',true),[0,2,true]);
+  assert.deepEqual(press('c',false,{ctrlKey:true}),[0,2,false]);
+  assert.deepEqual(press('Home',false,{metaKey:true}),[0,2,false]);
+  assert.deepEqual(press('Tab'),[0,2,false]);
+  assert.equal(input.value,'ACDE');
+});

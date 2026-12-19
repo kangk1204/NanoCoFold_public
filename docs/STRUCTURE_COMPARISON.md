@@ -14,6 +14,10 @@
 
 ## 2. 표 읽기
 
+막 방향을 확인한 참조를 쓰면 **막과의 위치**에 CDR이 닿은 관심 잔기와 그중 막 바깥에서 닿은 잔기가 나란히 표시됩니다. 막 안에 놓인 VHH 잔기 수도 확인하세요. 위치는 각 잔기의 Cα를 기준으로 봅니다. **막 옆에서 보기**를 누르면 막 바깥이 위쪽으로 돌아옵니다.
+
+같은 표적 잔기에 CDR 잔기 두 개가 닿으면 위치는 한 곳, 접촉은 두 쌍입니다. Excel과 JSON에도 막 바깥에서 닿은 위치가 표시됩니다. ‘없음’은 해당 접촉이 0개라는 뜻이고, ‘미평가’는 계산에 필요한 정보가 부족하다는 뜻입니다.
+
 | 항목 | 의미 |
 | --- | --- |
 | 표적·관심 부위·VHH RMSD | 대응하는 표적 Cα를 겹친 뒤 각 부위의 위치 차이를 Å으로 표시합니다. 작을수록 가깝습니다. |
@@ -26,6 +30,8 @@
 | ◆ | 같은 참조에 대해 지표별로 가장 가까운 값입니다. 모델을 새로 선별하거나 순위를 바꾸지 않습니다. |
 
 ## 3. English quick guide
+
+With an oriented reference, **Position relative to the membrane** lists sites touched by CDRs, the subset with both Cα atoms outside the membrane, and the number of VHH Cα atoms inside. **Membrane side view** restores the exterior at the top. Two CDR residues touching the same site give one position and two pairs. Excel and JSON include the exterior positions. An empty list means no such contacts. A null value means the contact could not be assessed.
 
 Open **Results**, select a candidate and expand **Compare structures**. Click **Compare saved structures** to compare predictions of the same target and VHH within that result. Optionally select one or more local PDB/mmCIF files or look up a PDB ID online. Choose the reference chains when a sequence occurs more than once. Click **Compare saved structures** again and then **Overlay in 3D**. Select up to four predictions. Export a high-resolution PNG, a two-sheet Excel workbook or the assessment JSON.
 

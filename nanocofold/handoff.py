@@ -10,6 +10,7 @@ from .config import cfg_get
 from .handoff_validation import validate_handoff as validate_handoff
 from .utils import seq as seq_utils
 from .utils.atomic import atomic_writer, write_csv, write_bytes
+from .utils.mock_exports import mock_frame
 from .utils.spreadsheet import csv_cell, force_text
 
 __all__ = ["SYNTHESIS_COLUMNS", "validate_handoff", "write_pymol_session_script", "write_synthesis_sheet"]
@@ -33,6 +34,10 @@ def write_synthesis_sheet(selected: pd.DataFrame, cfg: dict, out_dir: Path, sequ
     from .developability import selection_held
     if any(selection_held(row) for _, row in selected.iterrows()):
         raise ValueError("개발가능성 검토·미평가 보류 후보는 합성 목록에 넣을 수 없습니다. / Candidates awaiting developability review or assessment cannot enter the synthesis list.")
+    if mock_frame(cfg, selected):
+        # An absent sheet cannot be detached from its practice warning.
+        return {"csv": None, "xlsx": None, "n_candidates": 0,
+                "mock": True, "status": "mock_order_blocked"}
     out_dir.mkdir(parents=True, exist_ok=True)
     expression = cfg_get(cfg, "expression", {}) or {}
     signal = str(expression.get("signal_peptide", "") or "")
@@ -140,7 +145,7 @@ def _pymol_chain_id(value, label: str) -> str:
 def write_pymol_session_script(
     top_structures: list[tuple[str, str, str]],
     out_path: Path,
-    target_chain: str = "A",
+    target_chain: str = "A", *, mock: bool = False,
 ) -> str:
     """Write a script with coordinate paths relative to its own location.
 
@@ -152,6 +157,7 @@ def write_pymol_session_script(
 
     out_path = Path(out_path)
     lines = [
+        *(["# MOCK · Practice data only. No real prediction. Do not order."] if mock else []),
         "# NanoCoFold PyMOL 시각화 스크립트 (오픈소스 PyMOL)",
         "# 좌표 파일은 이 스크립트 위치를 기준으로 불러옵니다. 폴더 구조를 함께 유지하세요.",
         "python",

@@ -87,6 +87,37 @@ test('oriented dummy planes require opt-in and explicit outside terminus',()=>{
   assert.equal(S.compare(S.model(data(),{kind:'membrane',start:1,end:6}),r,{oriented:true}).boundary,null);
 });
 
+function orientedRef() {
+  const r=ref();
+  r.boundary=[-0.5,0.5].flatMap(z=>[[0,0,z],[0,2,z],[2,0,z]]);
+  for(const c of r.chains.values())for(const row of c.residues)for(const p of row.atoms.values())p[2]-=1;
+  return r;
+}
+test('CA-only overlays use the TM fit even when contact sites cannot be assessed',()=>{
+  const ca=pdb().split('\n').filter(l=>l.includes(' CA ')).join('\n');
+  const m=S.model({...data(),content:ca},{kind:'membrane',start:1,end:6,outside:'N'});
+  const out=S.compare(m,orientedRef(),{oriented:true});
+  assert.equal(out.outerZ,-0.5);
+  assert.equal(typeof out.planeTransform,'function');
+  assert.equal(out.intrusion,2);
+  assert.equal(m.B.filter(r=>Math.abs(out.planeTransform(r.ca)[2])<=0.5).length,out.intrusion);
+  assert.equal(out.exteriorCdrSitePairs,null);
+  assert.equal(out.exteriorCdrSites,null);
+  assert.equal('planeTransform' in JSON.parse(JSON.stringify(out)),false);
+});
+test('exterior CDR positions depend on the declared side and require both residues outside',()=>{
+  const settings={kind:'membrane',start:1,end:6,outside:'N',sites:[2,3,4]};
+  const compare=(opts={},item=data(),oriented=true)=>S.compare(S.model(item,{...settings,...opts}),orientedRef(),{oriented});
+  const n=compare();
+  assert.deepEqual(n.exteriorCdrSites,[4]);assert.equal(n.exteriorCdrSitePairs,1);
+  assert.deepEqual(compare({outside:'C'}).exteriorCdrSites,[3]);
+  assert.deepEqual(compare({sites:[2]}).exteriorCdrSites,[]);
+  assert.deepEqual(compare({},data({shift:10})).exteriorCdrSites,[]);
+  assert.equal(compare({},{...data(),cdr:null}).exteriorCdrSites,null);
+  assert.equal(compare({outside:''}).exteriorCdrSites,null);
+  assert.equal(compare({},data(),false).exteriorCdrSites,null);
+  assert.equal(compare({},data(),false).planeTransform,undefined);
+});
 test('a different partner has a footprint only when explicitly identified',()=>{
   const native=ref({change:true});
   assert.equal(S.compare(model,native).siteRecovery,null);

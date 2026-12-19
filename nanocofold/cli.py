@@ -85,7 +85,7 @@ def build_parser(*, handoff_help_language: str = "en") -> argparse.ArgumentParse
     p_serve = sub.add_parser("serve", help="Start the browser app for setup, analysis and results")
     p_serve.add_argument("--workspace", type=Path, default=Path.cwd(), help="Existing researcher workspace (default: current folder)")
     p_serve.add_argument("--port", type=int, default=18765, help="Local web port (default: 18765)")
-    p_serve.add_argument("--host", default="127.0.0.1", choices=["127.0.0.1", "localhost", "::1"], help="Loopback address; use lab-serve for authenticated shared access")
+    p_serve.add_argument("--host", default="127.0.0.1", choices=["127.0.0.1", "localhost", "::1"], help="Loopback address. Use SSH port forwarding for remote access.")
     p_serve.add_argument("--no-browser", action="store_true", help="Print the URL without opening a browser")
     p_catalog = sub.add_parser("catalog", help="Search or index saved results without computation")
     p_catalog.add_argument("--workspace", type=Path, default=Path.cwd())
@@ -124,6 +124,8 @@ def build_parser(*, handoff_help_language: str = "en") -> argparse.ArgumentParse
         sp.add_argument("--run-id", help="Run ID (default: timestamp)")
         sp.add_argument("--run-dir", help="Existing run directory for resume or later stages")
         sp.add_argument("--mock", action="store_true", help="Use synthetic data without GPUs or models")
+        sp.add_argument("--confirm-protein", action="store_true",
+                        help="Confirm an ambiguous DNA-like FASTA is a protein sequence")
         sp.add_argument("--dry-run", action="store_true", help="Generate commands without executing them")
         sp.add_argument("--reuse-workspace", type=Path, help="Results workspace for exact execution-identity comparison")
         sp.add_argument("--force-rerun", action="store_true", help="Run fresh computation instead of reusing saved results")
@@ -398,6 +400,8 @@ def _sequence_input_hint(args, label: str, sequence: str) -> None:
             notices.append(message)
             args.config_warnings = notices
             print("[경고] " + message)
+        if getattr(args, "confirm_protein", None) is False:
+            raise ValueError("DNA 서열로 보입니다. 단백질 서열이 맞는 경우에만 --confirm-protein 옵션을 추가하세요.")
 
 
 def _preflight_comparison_reuse(cfg, run_dir, command):
@@ -468,7 +472,7 @@ def _execute_command(args) -> int:
         raise ValueError("정리 보관본은 읽기 전용입니다. 원본 계산이 필요하면 다른 run-id로 새로 실행하세요.")
     _preflight_input_files(cfg, args)
     catalog, identity = None, None
-    if (getattr(args, "reuse_workspace", None) and args.command in {"run", "complex", "screen", "mature"}
+    if (getattr(args, "reuse_workspace", None) and args.command in {"run", "complex", "design", "screen", "mature"}
             and not _is_dry_run(cfg) and not (run_dir / "run_config.yaml").exists()):
         from .platform.result_catalog import ResultCatalog, build_identity
         catalog = ResultCatalog(args.reuse_workspace)
@@ -1525,8 +1529,9 @@ def _finalize(
     # a later derived export fails. Report-only recovery must never replace it.
     dump_resolved(cfg, run_dir / "run_config.yaml")
     state.data["scoring_version"] = __version__
-    write_csv(score_dir / "scored_candidates.csv", scored_sorted, root=run_dir)
-    write_csv(final_dir / "selected_candidates.csv", selected, root=run_dir)
+    from .utils.mock_exports import marked_frame
+    write_csv(score_dir / "scored_candidates.csv", marked_frame(cfg, scored_sorted), root=run_dir)
+    write_csv(final_dir / "selected_candidates.csv", marked_frame(cfg, selected), root=run_dir)
     pose_receipt["source_csv_sha256"] = provenance.file_digest(score_dir / "scored_candidates.csv")
     write_json(score_dir / "pose_assessment.json", pose_receipt, root=run_dir)
     from .publication import table_hashes
@@ -1609,9 +1614,16 @@ def _final_exports(cfg, run_dir, state, scored_sorted, selected, id_column="desi
     scoped_tables = (rank_select.engine_scopes_recorded(scored_sorted) and "predictor_engine" in selected
                      and rank_select.engine_scopes_recorded(selected, allow_held=False))
     historical_engine_hold = (separate_engines or "ranking_scope" in scored_sorted) and not scoped_tables
+    from .utils.mock_exports import MOCK_NOTICE, mock_frame
+    declared_mock = _is_mock(cfg)
+    practice = mock_frame(cfg, scored_sorted) or mock_frame(cfg, selected)
+    if practice:
+        state.add_warnings(MOCK_NOTICE.strip())
+        cfg = {**cfg, "run": {**cfg.get("run", {}), "mock": True}}
     if scoped_tables:
         synthesis = engine_comparison.write_synthesis_by_engine(selected, cfg, final_dir, sequence_column)
-        state.add_warnings("엔진별 추천 목록을 따로 저장했습니다. 통합 발주 목록은 연구자가 서열을 선택한 뒤 작성해야 합니다.")
+        if not practice:
+            state.add_warnings("엔진별 추천 목록을 따로 저장했습니다. 통합 발주 목록은 연구자가 서열을 선택한 뒤 작성해야 합니다.")
     elif historical_engine_hold:
         # Report recovery is read-only with respect to the committed score and
         # selection tables. Never reinterpret an old global selection as new
@@ -1636,13 +1648,16 @@ def _final_exports(cfg, run_dir, state, scored_sorted, selected, id_column="desi
                 ))
         if structures:
             pymol_script = handoff.write_pymol_session_script(
-                structures, final_dir / "top_candidates.pml"
+                structures, final_dir / "top_candidates.pml", mock=practice
             )
 
     # 발주 목록을 만드는 모든 경로에서 handoff 게이트를 평가한다(수동 명령에만 의존하지 않음).
     # The computation commits run_config.yaml with the score tables. Derived
     # export recovery reads that receipt and cannot introduce report-time gates.
     gate = handoff.validate_handoff(run_dir)
+    if practice and not any(item.get("code") == "mock_order_blocked" for item in gate.get("errors", [])):
+        gate = {**gate, "ok": False, "errors": [*gate.get("errors", []),
+            {"code": "mock_order_blocked", "message": "MOCK practice results cannot be used for ordering."}]}
     if historical_engine_hold:
         gate = {**gate, "ok": False, "errors": [*gate.get("errors", []),
             {"code": "historical_engine_ranking_requires_reanalysis",
@@ -1651,7 +1666,7 @@ def _final_exports(cfg, run_dir, state, scored_sorted, selected, id_column="desi
                     "n_warnings": len(gate.get("warnings", []))}
     write_json(final_dir / "handoff_gate.json", {"ok": gate_summary["ok"], "errors": gate.get("errors", []),
                                                "warnings": gate.get("warnings", [])}, root=run_dir)
-    if not gate_summary["ok"]:
+    if not gate_summary["ok"] and not practice:
         state.add_warnings(
             f"handoff 게이트 미통과({gate_summary['n_errors']}건): 발주 목록은 확정할 수 없습니다. "
             "`nanocofold validate-handoff` 로 항목을 확인하세요."
@@ -1659,7 +1674,7 @@ def _final_exports(cfg, run_dir, state, scored_sorted, selected, id_column="desi
     gate_blocks = (
         bool(cfg_get(cfg, "handoff.require_gate", False))
         and not gate_summary["ok"]
-        and not _is_mock(cfg)
+        and not declared_mock
     )
 
     return {"synthesis": synthesis, "pymol_script": pymol_script,

@@ -233,3 +233,98 @@ def test_deadline_is_checked_under_the_write_lock(queue, monkeypatch, tmp_path):
     assert not queue.children
     with gpu_admission.shared_reservation("0", tmp_path/"locks") as (reading, handles):
         assert handles and reading["reservations"] == 0
+
+
+def _analysis_job(q):
+    return q.create({"mode":"complex", "mock":False, "reuse_results":False,
+                     "config":{"run":{"mode":"complex","mock":False},
+                               "target":{"sequence":"ACDEFG"},
+                               "complex":{"proteins":[{"sequence":"ACDEFG"},{"sequence":"KLMNPQ"}]}}})
+
+
+def test_resume_has_a_new_gpu_measurement_window(queue, monkeypatch):
+    task = _analysis_job(queue)
+    def offline(gpu):
+        raise OSError("unavailable")
+    with monkeypatch.context() as mp:
+        mp.setattr(gpu_admission, "shared_snapshot", offline)
+        queue._tick()
+        assert queue.store.get(task["id"])["phase"] == "waiting_for_gpu"
+        queue.store.update(task["id"],gpu_measurement_failed_at=time.time()-130)
+        queue._tick()
+    assert queue.store.get(task["id"])["phase"] == "gpu_telemetry"
+    resumed = queue.resume(task["id"])
+    assert resumed["state"] == "queued"
+    queue._tick()  # The device is healthy again but the last denial may still be cached.
+    live = queue.store.get(task["id"])
+    assert live["state"] in {"running","queued"} and live.get("error") is None
+    if live["state"] == "queued":
+        assert live["gpu_measurement_failed_at"] > time.time()-10
+        queue.gpu_retry.clear()
+        queue._tick()
+    assert queue.store.get(task["id"])["state"] == "running"
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_cancelled_queue_item_cannot_still_wait_for_gpu(queue, batch):
+    task = _analysis_job(queue)
+    queue._gpu_wait(task, {"reason":"capacity"})
+    pending = queue.store.get(task["id"])
+    if batch:
+        queue.cancel_many([jobs.cancellation_snapshot(pending)])
+    else:
+        queue.cancel(task["id"])
+    cancelled = queue.store.get(task["id"])
+    assert cancelled["state"] == "cancelled" and not cancelled.get("waiting_for")
+    resumed = queue.resume(task["id"])
+    assert not resumed.get("waiting_for") and not resumed.get("gpu_reading")
+
+
+def test_check_queued_before_first_tick_obeys_deadline(queue, monkeypatch):
+    task = check(queue)
+    # The server was stopped after the queue commit, before a first GPU poll.
+    with monkeypatch.context() as mp:
+        mp.setattr(jobs.time, "time", lambda: task["created"] + 601)
+        queue._tick()
+    row = queue.store.get(task["id"])
+    assert row["phase"] == "gpu_wait_timeout" and row["started"] is None
+    assert not queue.children
+    assert row.get("gpu_wait_seconds") == 0  # No GPU contention was measured.
+
+
+def test_pre_upgrade_failed_attempt_and_new_transient_failure(queue, monkeypatch):
+    task = _analysis_job(queue)
+    queue.store.update(task["id"], state="failed", phase="gpu_telemetry", finished=time.time())
+    queue.store.update(task["id"], gpu_measurement_failed_at=time.time()-600,
+                       waiting_for="gpu", gpu_reading={"reason":"telemetry"})
+    resumed = queue.resume(task["id"])
+    assert not resumed.get("waiting_for") and not resumed.get("gpu_measurement_failed_at")
+    queue._gpu_wait(resumed, {"reason":"telemetry"})
+    row = queue.store.get(task["id"])
+    assert row["state"] == "queued" and row["gpu_measurement_failed_at"] >= resumed["updated"]
+    queue._tick()
+    running = queue.store.get(task["id"])
+    assert running["state"] == "running" and not running.get("gpu_measurement_failed_at")
+
+
+@pytest.mark.parametrize("delay, check_started", [(599.9, True), (600, False)])
+def test_queue_age_bound_only_applies_to_unstarted_checks(queue, monkeypatch, delay, check_started):
+    task = check(queue)
+    with monkeypatch.context() as mp:
+        mp.setattr(jobs.time, "time", lambda: task["created"] + delay)
+        queue._tick()
+        row = queue.store.get(task["id"])
+        assert (row["state"] == "running") == check_started
+        # Starting a check resets the queue clock. Stay just below the
+        # independent 600-second running limit.
+        mp.setattr(jobs.time, "time", lambda: task["created"] + 1199)
+        queue._tick()
+        assert queue.store.get(task["id"])["state"] == ("running" if check_started else "failed")
+
+
+def test_long_queued_analysis_keeps_its_place(queue, monkeypatch):
+    task = _analysis_job(queue)
+    with monkeypatch.context() as mp:
+        mp.setattr(jobs.time, "time", lambda: task["created"] + 81660)
+        queue._tick()
+    assert queue.store.get(task["id"])["state"] == "running"

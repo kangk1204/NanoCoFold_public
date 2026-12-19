@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from .utils.mock_exports import marked_frame
 from .utils.atomic import check_output, write_csv, write_json
 from .config import cfg_get, dump_resolved, resolve_run_artifact, resolve_path
 from .rank_select import cdr3_identity, guess_cdr3
@@ -559,7 +560,7 @@ def _publish(cfg, run_dir, state, target, candidates, first, selection, boltz_pr
             "empty_final_pool": True})
         ranked = pd.DataFrame(columns=[id_column, "rank", "final_rank", "composite_score", "final_eligible"])
         selected = ranked.copy()
-        write_csv(final_dir / "selected_candidates.csv", selected, root=run_dir)
+        write_csv(final_dir / "selected_candidates.csv", marked_frame(cfg, selected), root=run_dir)
         state.add_warnings("cascade: 유효한 Boltz-2 평가가 없어 최종 랭킹은 미평가입니다.")
 
     # First-stage table owns the complete candidate population.
@@ -598,8 +599,8 @@ def _publish(cfg, run_dir, state, target, candidates, first, selection, boltz_pr
     full, pose_receipt = annotate_frame(full, cfg, target, run_dir, id_column, sequence_column)
     if pose_receipt.get("error"):
         state.add_warnings("자세 진단 미평가: " + pose_receipt["error"]["reason"])
-    write_csv(score_dir / "scored_candidates.csv", full, root=run_dir)
-    write_csv(final_dir / "ranked_candidates.csv", full, root=run_dir)
+    write_csv(score_dir / "scored_candidates.csv", marked_frame(cfg, full), root=run_dir)
+    write_csv(final_dir / "ranked_candidates.csv", marked_frame(cfg, full), root=run_dir)
     write_csv(score_dir / "boltz_scores.csv", _portable(run_dir, boltz_stage), root=run_dir)
     if not len(valid_candidates):
         from .rank_select import ranking_policy
@@ -615,7 +616,7 @@ def _publish(cfg, run_dir, state, target, candidates, first, selection, boltz_pr
         staged = full.set_index(id_column)
         for column in [c for c in full if c.startswith(("colabfold_", "boltz_", "cascade_", "pose_", "review_", "design_consistency", "design_binder", "site_", "candidate_review")) or c in {"final_evaluated", "final_rank", "structure_stage", "selected_for_boltz"}]:
             selected[column] = selected[id_column].map(staged[column])
-        write_csv(final_dir / "selected_candidates.csv", _portable(run_dir, selected), root=run_dir)
+        write_csv(final_dir / "selected_candidates.csv", marked_frame(cfg, _portable(run_dir, selected)), root=run_dir)
     pose_receipt["source_csv_sha256"] = hashlib.sha256((score_dir / "scored_candidates.csv").read_bytes()).hexdigest()
     write_json(score_dir / "pose_assessment.json", pose_receipt, root=run_dir)
     n_first_failures = int(first.get("colabfold_error", pd.Series(dtype="object")).map(_error).sum())

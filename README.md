@@ -2,7 +2,11 @@
 
 **English** · [한국어](README.ko.md)
 
-**[Current source](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · Compute package `0.4.8rc21`
+**[Current source](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · Compute package `0.4.8rc22`
+
+In personal mode, open the **full private URL** printed in the terminal, including `#access=` and the key. It changes on restart. Keep the link private. Public MSA permission is per browser in personal mode and per account in a shared lab.
+
+[Network and proxy help](docs/NETWORK.md) · For a CPU-only walkthrough, use `bash install.sh --profile core --skip-system-packages`. Practice mode produces simulated data.
 
 **Compare structures**　Select a candidate in Results, expand **Compare structures** and overlay saved predictions with reference coordinates. [Guide and Excel export](docs/STRUCTURE_COMPARISON.md)
 
@@ -112,7 +116,7 @@ On the **Ubuntu computer where you installed NanoCoFold**, run this in the **sam
 bash start.sh --port 18765
 ```
 
-Open the **URL printed after `NanoCoFold:`** in the terminal. The command above uses [http://127.0.0.1:18765](http://127.0.0.1:18765). Check that the page says **NanoCoFold** and keep the server terminal open while using it. `127.0.0.1` refers to your current PC; use the instructions below for a remote server.
+Open the **URL printed after `NanoCoFold:`** in the terminal. The link starts with http://127.0.0.1:18765. Check that the page says **NanoCoFold** and keep the server terminal open while using it. `127.0.0.1` refers to your current PC; use the instructions below for a remote server.
 
 **Server running:** the terminal shows a `NanoCoFold:` address and waits. Use the app in your browser and keep this terminal open.
 
@@ -145,7 +149,7 @@ Keep both terminals open and visit the forwarded address in your PC browser. Ent
 
 The default public workspace is `.nanocofold/workspace` under the source folder. Use `--workspace` to choose another location; `start.sh` reuses the saved location.
 
-If local port 18765 is occupied, use the command below and open **http://127.0.0.1:18766**. Replace the final `18765` if the server uses another port.
+If local port 18765 is occupied, use the command below and change only the port to **18766** in the private link. Replace the final `18765` if the server uses another port.
 
 ```bash
 ssh -o ExitOnForwardFailure=yes -L 18766:127.0.0.1:18765 USER@SERVER
@@ -217,7 +221,7 @@ If prompted for an environment check, follow **Go to environment check → Envir
 
 The example uses seed **42** and **one model per engine**, for **four planned models**. Check completed, failed, and unevaluated counts in the results. MSA transfer approval is saved once for future analyses and batches. Review the input again after changing sequences; revoke approval in Environment & setup.
 
-When using a personal installation without login, approval is saved for that installation. Cached and local MSA searches do not send sequences externally.
+Personal mode saves consent per browser. Revoking it clears all personal browser approvals for this installation. Cached and local MSA searches do not send sequences externally.
 
 For command-line batch examples, see [reviewing the four examples and choosing an MSA source](docs/batch-examples.en.md).
 
@@ -410,6 +414,18 @@ Compare ipTM, ipSAE, interface pLDDT, PAE and structures within the same engine 
 [Score cohorts, comparison conditions, and statistical interpretation](docs/STATISTICAL_INTERPRETATION.md).
 
 ## 6. Follow jobs, cancel and resume
+
+If a wait is unusually long or a connection drops, open the affected job in **Jobs & logs** or go to **Environment & setup**.
+Choose **Diagnostic summary → Save text file** before reloading. The summary shows recorded wait reasons and next steps.
+Errors from the last 30 minutes in this tab appear separately because they can involve other jobs.
+
+If the personal UI is unavailable, run this in the original installation folder, including after a ZIP update.
+
+```bash
+python3 -c 'import json,pathlib,runpy; w=pathlib.Path(json.loads(pathlib.Path(".nanocofold/install-location.json").read_text())["workspace"]); runpy.run_path(str(next((w/".venv-dev/lib").glob("python*/site-packages/nanocofold/network_support.py"))),run_name="__main__")'
+```
+This reads up to five recent jobs and saves `NanoCoFold_support_*.txt` in the current folder. Use `--log install.log` to inspect a saved installation log.
+Diagnostics make no external requests or uploads. Missing history can leave the cause unknown.
 
 | Situation | What to do |
 |---|---|

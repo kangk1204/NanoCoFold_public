@@ -54,7 +54,7 @@ def test_old_database_result_remains_selected_after_refresh(analyses, page):
     from playwright.sync_api import expect
 
     _, url, _ = analyses
-    page.goto(url + "?result=journey-00&candidate=model-1&lang=ko")
+    page.goto(url.split("#",1)[0] + "?result=journey-00&candidate=model-1&lang=ko" + "#" + url.split("#",1)[1])
     expect(page.locator("#candidate-title")).to_have_text("model-1")
     expect(page.locator("#result-select")).to_have_value("journey-00")
     page.locator('[data-view="catalog"]').click()
@@ -69,7 +69,7 @@ def test_new_analysis_starts_with_its_own_candidates(analyses, page):
     from playwright.sync_api import expect
 
     _, url, _ = analyses
-    page.goto(url + "?result=journey-26&lang=en")
+    page.goto(url.split("#",1)[0] + "?result=journey-26&lang=en" + "#" + url.split("#",1)[1])
     expect(page.locator("#candidate-table tbody tr")).to_have_count(1)
     expect(page.locator("#eligibility-basis")).to_have_value("quality")
     page.locator("#candidate-search").fill("absent-from-the-next-analysis")
@@ -95,7 +95,7 @@ def test_review_displays_the_selected_comparison_msa(analyses, page, language):
     from playwright.sync_api import expect
 
     _, url, _ = analyses
-    page.goto(url + "?lang=" + language)
+    page.goto(url.split("#",1)[0] + "?lang=" + language + "#" + url.split("#",1)[1])
     expect(page.locator("body")).to_have_attribute("data-startup", "ready")
     page.locator(".novice-purpose-choice").nth(2).click()
     page.locator("#load-tutorial").click()
@@ -147,7 +147,7 @@ def test_database_search_sort_excel_and_reopen_candidate(analyses, page, languag
     from playwright.sync_api import expect
 
     _, url, _ = analyses
-    page.goto(url + "?view=catalog&lang=" + language)
+    page.goto(url.split("#",1)[0] + "?view=catalog&lang=" + language + "#" + url.split("#",1)[1])
     page.locator("#show-candidate-table").click()
     page.locator("#db-vhh-mock").check()
     page.locator("#db-vhh-target").fill("egfr")
@@ -180,7 +180,7 @@ def test_database_search_sort_excel_and_reopen_candidate(analyses, page, languag
     expect(result.locator("#candidate-title")).to_have_text("model-1")
     with result.expect_download() as fasta:
         result.locator("#save-vhh-sequence").click()
-    assert Path(fasta.value.path()).read_text().splitlines() == [">model-1", "ACCDEFGHIK"]
+    assert Path(fasta.value.path()).read_text().splitlines() == [">model-1 MOCK_PRACTICE_ONLY_NO_PREDICTION_DO_NOT_ORDER", "ACCDEFGHIK"]
     result.close()
 
 
@@ -190,7 +190,7 @@ def test_downloaded_report_opens_in_selected_language_without_browser_preference
     from playwright.sync_api import expect
 
     _, url, _ = analyses
-    page.goto(url + "?result=journey-00&lang=" + language)
+    page.goto(url.split("#",1)[0] + "?result=journey-00&lang=" + language + "#" + url.split("#",1)[1])
     expect(page.locator("#candidate-table tbody tr")).to_have_count(2)
     page.locator("#export-format").select_option("report_zip")
     with page.expect_download() as downloaded:
@@ -220,7 +220,7 @@ def test_researcher_fixed_framework_review_can_select_engine_subset(supplied_ser
     from playwright.sync_api import expect
 
     _, url = supplied_server
-    page.goto(url + "?lang=" + language)
+    page.goto(url.split("#",1)[0] + "?lang=" + language + "#" + url.split("#",1)[1])
     expect(page.locator("body")).to_have_attribute("data-startup", "ready")
     page.locator(".novice-purpose-choice").nth(3).click()
     page.locator("#load-tutorial").click()
@@ -254,7 +254,7 @@ def test_fixed_framework_review_accepts_all_direct_and_combined_engine_choices(s
 
     engines_supported = ("chai1", "boltz2", "opendde", "colabfold")
     _, base = supplied_server
-    page.goto(base + "?lang=ko")
+    page.goto(base.split("#",1)[0] + "?lang=ko" + "#" + base.split("#",1)[1])
     expect(page.locator("body")).to_have_attribute("data-startup", "ready")
     page.locator(".novice-purpose-choice").nth(3).click()
     page.locator("#load-tutorial").click()

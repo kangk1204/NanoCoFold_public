@@ -47,7 +47,7 @@ def test_actual_modebar_hover_keeps_compact_light_controls(tmp_path,width,suppli
         browser=pw.chromium.launch(args=["--enable-unsafe-swiftshader"])
         page=browser.new_page(viewport={"width":width,"height":900}); page.add_init_script("localStorage.setItem('nanocofold.language', 'ko')");errors=[];external=[]
         page.on("pageerror",lambda e:errors.append(str(e)))
-        page.route("http**/*",lambda route:route.continue_() if route.request.url.startswith(url) else (external.append(route.request.url),route.abort()))
+        page.route("http**/*",lambda route:route.continue_() if route.request.url.startswith(url.split("#",1)[0]) else (external.append(route.request.url),route.abort()))
         page.goto(url)
         expect(page.locator("body")).to_have_attribute("data-startup","ready")
         expect(page.locator(".novice-purpose-choice")).to_have_count(4)

@@ -512,6 +512,9 @@ body{font-size:18px}input:not([type=checkbox]):not([type=radio]),select,textarea
 #lab-account:not([hidden]){grid-column:1/-1;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 #lab-account span{overflow-wrap:anywhere;min-width:0}
 #lab-password-dialog{box-sizing:border-box;width:min(28rem,calc(100% - 2rem));max-height:90vh;overflow:auto;padding:1.5rem;border:1px solid #b6c6ca;border-radius:8px;color:#1c2c38}
+#support-dialog{box-sizing:border-box;width:min(40rem,calc(100% - 2rem));max-height:90vh;overflow:auto;border:1px solid #b6c6ca;border-radius:8px;color:#1c2c38}
+#support-dialog::backdrop{background:rgb(9 36 46 / 55%)}
+#support-text{white-space:pre-wrap;overflow-wrap:anywhere;word-break:keep-all;max-height:50vh;font:inherit;font-size:.94rem;line-height:1.5;background:#edf6f4;color:#183b40;border-left:3px solid #176d65;padding:1rem}
 #lab-password-dialog::backdrop{background:rgb(9 36 46 / 55%)}
 #lab-password-form label,#lab-password-form input{display:block;width:100%}
 #lab-password-form label{margin:.7rem 0}
@@ -572,3 +575,6 @@ body{font-size:18px}input:not([type=checkbox]):not([type=radio]),select,textarea
 .decision-guide :is(dt,dd) { margin:0; overflow-wrap:anywhere; }
 /* Long handoff labels and unbroken diagnostic codes must fit narrow reports. */
 #view-results [data-handoff-status] :is(li,code,li span){min-width:0;white-space:normal;overflow-wrap:anywhere;word-break:normal}
+
+#candidate-title,#candidate-detail,#vhh-sequence-label,#view-results .candidate-navigation{min-width:0;overflow-wrap:anywhere}
+#view-results .chart{min-width:0;max-width:100%;overflow-x:auto}

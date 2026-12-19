@@ -224,7 +224,7 @@ def test_both_legacy_entry_points_save_actual_policy_and_safe_engine_exports(tmp
         assert set(policy["per_engine_policies"]) == {"boltz2", "chai1"}
         assert all(group["cohort_counts"]["normalization_observations"] == 2 for group in policy["per_engine_policies"].values())
         assert policy["selected_observations_total"] == 2 and len(selected) == 2
-        assert pd.read_csv(tmp_path / "05_final/synthesis_plate_list.csv").empty
+        assert not list((tmp_path / "05_final").rglob("synthesis_plate_list.*"))
         receipt = json.loads((tmp_path / "05_final/comparison_selection.json").read_text())
         assert receipt["requires_researcher_selection"] is True
         for engine in ("boltz2", "chai1"):
@@ -235,7 +235,8 @@ def test_both_legacy_entry_points_save_actual_policy_and_safe_engine_exports(tmp
         # No rescore and full replacement remain ordinary one-engine runs.
         assert policy["method"] == "within_engine_batch_weighted_zscore_v1"
         assert policy["recorded_prediction_engines"] == (["chai1"] if rescore_top == 0 else ["boltz2"])
-        assert len(selected) == 1 and not pd.read_csv(tmp_path / "05_final/synthesis_plate_list.csv").empty
+        assert len(selected) == 1
+        assert not list((tmp_path / "05_final").rglob("synthesis_plate_list.*"))
         assert not (tmp_path / "05_final/comparison_selection.json").exists()
 
 
@@ -259,7 +260,7 @@ def test_mixed_finalization_never_publishes_legacy_combined_zscore(tmp_path, mon
     assert policy["cross_engine_scores_combined"] is False
     assert policy["method"] == "per_engine_batch_weighted_zscore_v2"
     assert set(policy["per_engine_policies"]) == {"boltz2", "chai1"}
-    assert pd.read_csv(tmp_path / "05_final/synthesis_plate_list.csv").empty
+    assert not list((tmp_path / "05_final").rglob("synthesis_plate_list.*"))
 
 
 @pytest.mark.parametrize("engines", [["chai1", "boltz2"], ["chai1", None], ["chai1", "future_engine"], [None, None], ["future_engine", "future_engine"]])
@@ -281,7 +282,7 @@ def test_historical_export_recovery_preserves_raw_tables_and_explicitly_holds_ha
     assert exports["handoff_gate"]["ok"] is False
     assert exports["synthesis"]["requires_reanalysis"] is True
     assert exports["synthesis"]["raw_tables_preserved"] is True
-    assert pd.read_csv(tmp_path / "05_final/synthesis_plate_list.csv").empty
+    assert not list((tmp_path / "05_final").rglob("synthesis_plate_list.*"))
     assert not list((tmp_path / "05_final").glob("engine_*"))
     assert all(path.read_bytes() == value for path, value in before.items())
     gate = json.loads((tmp_path / "05_final/handoff_gate.json").read_text())
@@ -299,7 +300,7 @@ def test_mismatched_saved_scope_cannot_relabel_historical_global_selection(tmp_p
     exports = cli._final_exports(cfg, tmp_path, RunState(tmp_path), scored, selected)
     assert exports["handoff_gate"]["ok"] is False
     assert exports["synthesis"]["requires_reanalysis"] is True
-    assert pd.read_csv(tmp_path / "05_final/synthesis_plate_list.csv").empty
+    assert not list((tmp_path / "05_final").rglob("synthesis_plate_list.*"))
 
 
 def test_valid_empty_engine_selection_stays_engine_scoped_not_historical(tmp_path, monkeypatch):

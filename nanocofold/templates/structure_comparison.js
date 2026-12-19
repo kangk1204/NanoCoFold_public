@@ -49,6 +49,10 @@
 .ncf-panel .ncf-scroll tr>:first-child{position:sticky;left:0;text-align:left;min-width:120px;max-width:145px;white-space:normal;overflow-wrap:anywhere;z-index:1}
 .ncf-panel .ncf-scroll thead tr>:first-child{z-index:3}
 .ncf-panel .ncf-scroll td.ncf-best{background:#dff4ed;color:#004c43;font-weight:700}
+.ncf-panel .ncf-slab{margin:12px 0;padding:10px 12px;background:#f0f7f7;border-inline-start:3px solid #087771;word-break:keep-all;overflow-wrap:anywhere}
+.ncf-panel .ncf-slab p{margin:4px 0;line-height:1.5}
+.ncf-panel .ncf-slab>div,.ncf-panel .ncf-slab details>div{border-top:1px solid #cedfe2;margin-top:8px;padding-top:8px}
+.ncf-panel .ncf-slab summary{cursor:pointer;padding:9px 0;color:#095f59}
 .ncf-panel .ncf-canvas{position:relative;overflow:hidden;width:100%;height:clamp(300px,50vh,620px);border:1px solid #d6e3eb;box-sizing:border-box}
 .ncf-panel .ncf-error{color:#953717}
 @media(max-width:480px){.ncf-panel>.ncf-body{padding:0 9px 10px}.ncf-panel .ncf-line>label{flex-basis:100%}.ncf-panel .ncf-scroll tr>:first-child{min-width:87px;max-width:98px}}
@@ -76,7 +80,8 @@
   }
   const na=()=>t('미평가','Not assessed');
   const seedLabel=m=>m.configuredSeed!=null?t('설정값 ','Configured ')+m.configuredSeed:m.seed;
-  const modelLabel=m=>({chai1:'Chai-1',boltz2:'Boltz-2',opendde:'OpenDDE',colabfold:'ColabFold'}[m.engine]||m.engine||'—')+' · '+(seedLabel(m)??'—');
+  const engineLabel=m=>({chai1:'Chai-1',boltz2:'Boltz-2',opendde:'OpenDDE',colabfold:'ColabFold'}[m.engine]||m.engine||'—');
+  const modelLabel=m=>engineLabel(m)+' · '+(seedLabel(m)??'—');
   const display=v=>v==null?na():Array.isArray(v)?(v.join(', ')||t('없음','None')):typeof v==='number'&&!Number.isInteger(v)?v.toFixed(3):String(v);
   const metrics=()=>({
     siteRecovery:t('표적 접촉 위치 회복률','Target footprint recovery'),siteShared:t('공통 접촉 위치 수','Shared positions'),siteNative:t('참조 접촉 위치 수','Reference positions'),sitePartner:t('참조 상대 체인','Reference partner'),
@@ -91,10 +96,11 @@
     insideSequencePairs:t('내측 구간 쌍','Interior segment pairs'),tmPairs:t('막관통 구간 쌍','TM segment pairs'),
     intrusion:t('막 내부 VHH Cα 수','VHH Cα in slab'),exteriorPairs:t('막 외측 쌍','Exterior pairs'),
     interiorPairs:t('막 내측 쌍','Interior pairs'),exteriorCdrSitePairs:t('막 외측 CDR·관심 부위 쌍','Exterior CDR–site pairs'),
+    exteriorCdrSites:t('막 바깥에서 CDR이 닿은 관심 잔기','Exterior sites touched by CDRs'),
     jaccard:t('접촉 위치 일치도','Contact Jaccard')
   });
   const refKeys=['targetRmsd','siteRmsd','binderRmsd','fnat','dockQ','recovered','nativePairs','siteRecovery','siteShared','siteNative','sitePartner','targetCount','siteCount','binderCount','iRmsd','lRmsd'];
-  const tmKeys=['spanRmsd','referenceAlpha','intrusion','exteriorPairs','interiorPairs','exteriorCdrSitePairs'];
+  const tmKeys=['spanRmsd','referenceAlpha','intrusion','exteriorPairs','interiorPairs','exteriorCdrSitePairs','exteriorCdrSites'];
   const modelKeys=['cdrSites','cdrPairs','frameworkPairs','cdrFraction','contacts'];
   const zoneKeys=['alpha','outsideSequencePairs','insideSequencePairs','tmPairs'];
   const poseKeys=['targetRmsd','binderRmsd','jaccard'];
@@ -223,7 +229,7 @@
           // them separate from molecular chains and the metric calculations.
           const points=ref.boundary.map(p=>({name:'GLY',atoms:new Map([['CA',p]])}));
           const plane=await v.load(coordinates(points,[],p=>p),'pdb','Membrane');
-          await v.component(plane,{},'slab','Membrane',0x699ec1,'spacefill',0.24);
+          await v.component(plane,{},'slab','Membrane',0x5087a6,'spacefill',0.15,0.3);
           layer('slab',t('막 경계','Membrane planes'),0x699ec1);
         }
         if(stale())return;
@@ -235,7 +241,22 @@
           const box=item.querySelector('input'),old=box.onchange;
           box.onchange=()=>{old();apply().catch(()=>{status.textContent=reason('viewer');});};
         }
-        await apply();await v.fit();if(stale())return;
+        await apply();if(stale())return;
+        const actions=row(button(t('전체 보기','Fit all'),()=>v.fit()));
+        if(comparison?.boundary){
+          const sign=Math.sign(comparison.outerZ);
+          const sideView=()=>{
+            if(stale())return;
+            mol.plugin.canvas3d.setProps({camera:{mode:'orthographic'}});
+            mol.plugin.canvas3d.requestCameraReset({durationMs:0,snapshot:(scene,camera)=>{
+              const {center,radius}=scene.boundingSphereVisible;
+              return camera.getInvariantFocus(center,radius,[0,0,sign],[0,sign,0]);
+            }});
+          };
+          actions.prepend(button(t('막 옆에서 보기','Membrane side view'),sideView));
+          sideView();
+        }else await v.fit();
+        if(stale())return;
         const png=button(t('고해상도 PNG','High-resolution PNG'),async()=>{
           png.disabled=true;
           try {
@@ -246,14 +267,37 @@
             const link=node('a');link.download='structure_comparison.png';link.href=url;link.click();
           }catch{status.textContent=reason('viewer');}finally{png.disabled=false;}
         });
-        controls.append(row(...items),row(button(t('전체 보기','Fit all'),()=>v.fit()),png));
-        status.textContent=comparison?.boundary?t('막관통 구간 정렬 · 반투명 점은 막 경계입니다.','TM fit · translucent points mark the membrane.'):t('표적 Cα 정렬 · 흐린 색은 표적, 진한 색은 VHH입니다.','Target Cα fit · light target, solid VHH.');
+        actions.append(png);
+        controls.append(row(...items),actions);
+        status.textContent=comparison?.boundary?t('옆에서 보면 막 바깥이 위쪽입니다. 점은 막 경계입니다.','Side view places the exterior at the top. Dots mark the membrane boundaries.'):t('표적 Cα 정렬 · 흐린 색은 표적, 진한 색은 VHH입니다.','Target Cα fit · light target, solid VHH.');
       }catch{if(!stale()){clear();status.textContent=reason('viewer');}}
     }
     const drawButton=button(t('3D 겹쳐 보기','Overlay in 3D'),draw);
     picker.onchange=()=>{clear();status.textContent='';};
     picker.append(row(drawButton));status.setAttribute('role','status');
     host.append(picker,controls,status,viewport);
+  }
+  function membraneSummary(host,d){
+    if(!d.comparisons.some(r=>r.boundary))return;
+    const box=node('section',null,'ncf-slab'),more=node('details'),limit=4;
+    box.append(node('strong',t('막과의 위치','Position relative to the membrane')),
+      node('p',t('두 잔기의 Cα가 모두 막 바깥에 있는 접촉을 따로 표시합니다.','Exterior contacts have both Cα atoms outside the membrane.')));
+    for(const [i,r] of d.comparisons.entries()){
+      const m=d.models[r.prediction],item=node('div');
+      const name=engineLabel(m)+' · Seed '+(seedLabel(m)??'—');
+      item.append(node('strong',name+' · '+d.references[r.reference].name+
+        (d.references[r.reference].frames>1?t(' 모델 ',' model ')+r.model:'')));
+      const inside=r.intrusion==null?na():r.intrusion+' / '+m.binderLength;
+      if(m.sitePositions?.length)item.append(node('p',t('CDR이 닿은 관심 잔기 ','Sites touched by CDRs ')+display(m.cdrSites)+
+        t(' · 그중 막 바깥 ',' · Exterior sites ')+display(r.exteriorCdrSites)));
+      item.append(node('p',t('막 안의 VHH 잔기 ','VHH residues in membrane ')+inside));
+      (i<limit?box:more).append(item);
+    }
+    if(d.comparisons.length>limit){
+      more.prepend(node('summary',t('나머지 비교 보기','Show remaining comparisons')+' ('+(d.comparisons.length-limit)+')'));
+      box.append(more);
+    }
+    host.append(box);
   }
   function render(host,result,signal){
     const d=result.checkpoint,labels=metrics(),tm=d.settings.kind==='membrane';
@@ -273,6 +317,7 @@
       host.append(errors);
     }
     if(d.comparisons.length) {
+      if(tm)membraneSummary(host,d);
       heading(t('참조 구조와 비교','Reference comparison'));
       p(t('RMSD가 작을수록 위치가 가깝습니다. 접촉 회복률과 DockQ는 높을수록 참조와 비슷합니다.','Lower RMSD means closer positions. Higher contact recovery and DockQ mean greater agreement.'));
       const keys=[...refKeys,...(tm?tmKeys:[])];

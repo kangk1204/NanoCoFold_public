@@ -190,3 +190,19 @@ for(const language of ['ko','en'])for(const state of ['cancelled','complete','in
  if(language==='en')assert.equal(/[가-힣]/.test(text),false);
  assert.equal(f.row.result_id,hasResult?'saved-result':null);
 });
+
+for (const lang of ['ko','en']) test(lang + ': waiting jobs show the GPU reason without a running message or zero runtime', async () => {
+  const f=fixture(lang);
+  const detail=()=>f.all(f.$('job-detail')).map(n=>n.textContent).join(' ');
+  f.c.jobPhaseCaption=j=>j.phase==='waiting_for_gpu'?'GPU 대기':'복합체 예측';
+  Object.assign(f.row,{state:'queued',phase:'waiting_for_gpu',gpu_reading:{reason:'utilization'}});
+  await f.c.refreshJobs();
+  assert.match(detail(),lang==='ko'?/사용률이 낮아지기/:/GPU utilization to drop/);
+  const running=lang==='ko'?/분석 중입니다/:/analysis continues/i;
+  assert.doesNotMatch(detail(),running);
+  assert.doesNotMatch(detail(),/0초|\b0 s\b/);
+  Object.assign(f.row,{state:'running',phase:'prediction',elapsed_seconds:11});
+  await f.c.refreshJobs();
+  assert.match(detail(),running);
+  assert.doesNotMatch(detail(),/사용률이 낮아지기|GPU utilization to drop/);
+});

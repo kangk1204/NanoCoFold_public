@@ -2,7 +2,11 @@
 
 [English](README.md) · **한국어**
 
-**[최신 소스](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · 계산 패키지 `0.4.8rc21`
+**[최신 소스](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · 계산 패키지 `0.4.8rc22`
+
+개인용으로 시작하면 터미널에 **접속 주소**가 나옵니다. `#access=` 뒤까지 모두 복사해 여세요. 서버를 다시 시작하면 주소가 바뀝니다. 이 주소는 공유하지 마세요. 공용 MSA 동의는 브라우저별로 저장합니다. 연구실 계정은 로그인한 계정별로 관리합니다.
+
+[사내망 및 프록시 안내](docs/NETWORK.ko.md) · GPU 없이 기능을 둘러보려면 `bash install.sh --profile core --skip-system-packages`로 설치하세요. 연습 모드의 결과는 가상 데이터입니다.
 
 **구조 비교**　결과 탐색에서 후보를 선택하고 **구조 비교**를 펼치세요. 저장된 예측과 참조 구조를 겹쳐 보고 표를 Excel로 저장할 수 있습니다. [사용 방법](docs/STRUCTURE_COMPARISON.md)
 
@@ -112,7 +116,7 @@ bash install.sh --profile all
 bash start.sh --port 18765
 ```
 
-터미널의 **`NanoCoFold:` 뒤에 표시된 주소**를 브라우저에서 여세요. 위 명령의 기본 주소는 [http://127.0.0.1:18765](http://127.0.0.1:18765)입니다. 화면 상단에 **NanoCoFold**가 표시되는지 확인하고, 사용하는 동안 서버 터미널을 열어 두세요. `127.0.0.1`은 현재 PC를 가리킵니다. 원격 서버 접속은 아래 안내를 따르세요.
+터미널의 **`NanoCoFold:` 뒤에 표시된 주소**를 브라우저에서 여세요. 주소가 http://127.0.0.1:18765 로 시작합니다. 화면 상단에 **NanoCoFold**가 표시되는지 확인하고, 사용하는 동안 서버 터미널을 열어 두세요. `127.0.0.1`은 현재 PC를 가리킵니다. 원격 서버 접속은 아래 안내를 따르세요.
 
 **서버 실행 중 화면:** 터미널에 `NanoCoFold:` 주소가 표시되고, 새 명령 프롬프트 없이 열린 상태로 유지됩니다. 브라우저에서 이 주소를 열어 사용하세요. 사용하는 동안 터미널을 열어 둡니다.
 
@@ -145,7 +149,7 @@ ssh -o ExitOnForwardFailure=yes -L 18765:127.0.0.1:18765 USER@SERVER
 
 공개 설치기의 기본 작업 공간은 소스 폴더 아래 `.nanocofold/workspace`입니다. `--workspace`로 다른 위치를 지정할 수 있으며, `start.sh`는 저장된 위치를 사용합니다.
 
-PC의 18765 포트가 사용 중이면 다음과 같이 18766으로 연결하고 **http://127.0.0.1:18766**을 여세요. 서버 포트가 다르면 명령의 마지막 `18765`를 바꿉니다.
+PC의 18765 포트가 사용 중이면 다음과 같이 18766으로 연결하고 접속 주소에서 포트만 **18766**으로 바꾸세요. 서버 포트가 다르면 명령의 마지막 `18765`를 바꿉니다.
 
 ```bash
 ssh -o ExitOnForwardFailure=yes -L 18766:127.0.0.1:18765 USER@SERVER
@@ -217,7 +221,7 @@ python -c "import nanocofold; print(nanocofold.__file__)"
 
 예제 설정은 Seed **42**, **엔진당 1모델**, 총 **4모델**입니다. 실행 후 결과에서 완료·실패·미평가 수를 확인하세요. MSA 전송은 처음 한 번 동의하면 이후 분석과 배치에도 적용됩니다. 서열을 바꾸면 입력 검토만 다시 진행합니다. 환경·설치에서 동의를 해제할 수 있습니다.
 
-로그인 없는 개인 설치에서는 동의가 해당 설치에 저장됩니다. 캐시·로컬 MSA는 외부 전송 없이 사용합니다.
+개인용은 브라우저별로 동의합니다. 철회하면 이 설치의 모든 개인용 브라우저에서 해제됩니다. 캐시·로컬 MSA는 외부 전송 없이 사용합니다.
 
 명령줄 배치 예제는 [네 예제의 입력 확인과 MSA 선택 안내](docs/batch-examples.ko.md)를 참고하세요.
 
@@ -410,6 +414,18 @@ PyMOL 자료가 함께 제공되면 **폴더 전체**를 풀고 PyMOL의 **File 
 [점수 집합·비교조건과 통계 해석](docs/STATISTICAL_INTERPRETATION.ko.md)을 함께 확인하세요.
 
 ## 6. 작업 확인·중단·재개
+
+대기가 길거나 연결이 끊기면 **작업·로그**에서 해당 작업을 열거나 **환경·설치**로 이동하세요.
+**진단 요약 → 텍스트 파일 저장**을 누르면 대기 사유와 확인할 항목이 저장됩니다.
+이 탭에서 발생한 최근 30분의 오류는 다른 작업도 포함하므로 따로 표시합니다. 새로고침 전에 저장하세요.
+
+개인용 화면이 열리지 않으면 처음 설치한 폴더에서 아래 명령을 실행하세요. ZIP으로 업데이트한 경우에도 같습니다.
+
+```bash
+python3 -c 'import json,pathlib,runpy; w=pathlib.Path(json.loads(pathlib.Path(".nanocofold/install-location.json").read_text())["workspace"]); runpy.run_path(str(next((w/".venv-dev/lib").glob("python*/site-packages/nanocofold/network_support.py"))),run_name="__main__")'
+```
+최근 5건을 읽어 현재 폴더에 `NanoCoFold_support_*.txt`를 저장합니다. 설치 로그는 `--log install.log`로 파일을 지정하세요.
+진단은 외부로 접속하거나 자료를 전송하지 않습니다. 기존 로그에 원인이 없으면 확인할 수 없습니다.
 
 | 상황 | 해야 할 일 |
 |---|---|

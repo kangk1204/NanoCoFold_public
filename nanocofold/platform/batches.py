@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 
 from .inputs import INPUT_PATHS, parse_fasta, normalized_config, normalized_fasta_config, _deep_merge
-from .jobs import TERMINAL
+from .jobs import TERMINAL, public_msa_enabled
 from .errors import public_error
 from .paths import contained, sha256
 from ..utils.seq import validate_candidate_id, candidate_id_key, candidate_id_aliases
@@ -174,7 +174,12 @@ class BatchManager:
                     if payload["mode"] == "complex" else normalized_fasta_config(self.inputs.workspace, row["input"]))
                    for row in rows]
         # Consent covers this exact manifest, never an earlier single-analysis draft.
-        requires_api = any(cfg.get("screen", {}).get("allow_public_msa_server") or cfg.get("complex", {}).get("allow_public_msa_server") for cfg in configs)
+        requires_api = any(
+            any(cfg.get(section, {}).get("allow_public_msa_server")
+                for section in ("screen", "structure", "complex"))
+            or row["input"].get("settings", {}).get("allow_public_msa_server")
+            for row, cfg in zip(rows, configs)
+        )
         if requires_api and payload.get("api_consent") is not True:
             raise ValueError("표적·후보 서열의 외부 MSA 전송에 동의하면 배치 매니페스트 최상위에 api_consent: true를 추가한 뒤 다시 검토하세요.")
         batch = {"id": uuid.uuid4().hex, "name": str(payload.get("name", "배치 분석"))[:120], "mode": payload["mode"], "created": time.time(), "manifest_sha256": digest(payload), "rows": [], "predictions_executed": False}
@@ -193,12 +198,9 @@ class BatchManager:
                 if batch["mode"] == "complex":
                     value["settings"] = _deep_merge(value.get("config", {}).get("complex", {}), value.get("settings", {}))
                     prepared = self.inputs.complex(value)
-                    cfg = _deep_merge(prepared["config"], value.get("config", {}))
-                    # The reviewed chains/intervals remain authoritative.
-                    cfg["target"] = prepared["config"]["target"]
-                    cfg["complex"] = prepared["config"]["complex"]
-                    cfg["run"].update(mode="complex", mock=prepared["config"]["run"]["mock"])
-                    prepared = self.inputs._save(Path(prepared["config_path"]).parent, cfg, prepared["review"])
+                    # InputManager.complex has already merged the imported
+                    # settings. Reapplying them here could undo its validated
+                    # seed, consent or per-entry engine settings.
                 else:
                     supplied = value.get("config", {})
                     provider = supplied.get("structure", {}).get("provider")
@@ -229,6 +231,11 @@ class BatchManager:
             source = contained(self.inputs.workspace, batch["manifest_path"], exists=True)
             if sha256(source) != batch["manifest_file_sha256"]:
                 raise ValueError("검토한 배치 원본이 변경되었습니다.")
+            # Older receipts may have omitted per-entry or structure consent.
+            # Recheck the digest-bound manifest before creating any child.
+            manifest = json.loads(source.read_text())
+            if digest(manifest) != batch["manifest_sha256"]:
+                raise ValueError("검토한 배치 원본이 변경되었습니다.")
             selected = payload.get("selected", [row["id"] for row in batch["rows"]])
             if not isinstance(selected, list) or not selected or any(not isinstance(s, str) for s in selected) or len(set(selected)) != len(selected) or set(selected) - {row["id"] for row in batch["rows"]}:
                 raise ValueError("검토한 항목 ID를 중복 없이 선택하세요.")
@@ -250,13 +257,19 @@ class BatchManager:
                 if row.get("error"):
                     raise ValueError(f"{row['id']}: 입력 검토 오류를 먼저 수정하거나 제외하세요.")
                 try:
-                    value = self.inputs.get(row["input_id"])
+                    reader = self.inputs
+                    value = reader.get(row["input_id"])
                 except FileNotFoundError:
                     # Earlier shared installs saved the same reviewed input outside personal folders.
                     # Only the recorded submitter may reuse it, with all original digests checked below.
                     if not researcher or legacy_inputs is None or legacy_inputs is self.inputs:
                         raise
-                    value = legacy_inputs.get(row["input_id"])
+                    reader = legacy_inputs
+                    value = reader.get(row["input_id"])
+                if value.get("review_receipt") is not None:
+                    value = reader.reviewed(row["input_id"])
+                if public_msa_enabled(value["config"]) and manifest.get("api_consent") is not True:
+                    raise ValueError("표적·후보 서열의 외부 MSA 전송에 동의하면 배치 매니페스트 최상위에 api_consent: true를 추가한 뒤 다시 검토하세요.")
                 if digest(value) != row["input_sha256"] or self._files(value["config"]) != row["input_files"] or sha256(Path(value["config_path"])) != row["config_file_sha256"]:
                     raise ValueError(f"{row['id']}: 검토 이후 입력 또는 설정이 바뀌었습니다.")
                 if authorize is not None:

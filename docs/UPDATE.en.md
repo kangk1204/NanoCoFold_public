@@ -1,6 +1,10 @@
 # Update an existing installation
 
-Version **0.4.8rc21** keeps your jobs, results, engines and GPU settings.
+Version **0.4.8rc22** keeps your jobs, results, engines and GPU settings.
+
+In personal mode, open the **full private URL** printed in the terminal, including `#access=` and the key. It changes on restart. Keep the link private. Public MSA permission is per browser in personal mode and per account in a shared lab.
+
+[Network and proxy help](NETWORK.md) · For a CPU-only walkthrough, use `bash install.sh --profile core --skip-system-packages`. Practice mode produces simulated data.
 
 If an environment check is stuck in the queue, cancel only that waiting check in **Jobs & logs**. Let analyses finish. After updating, retry the check in **Environment & setup**.
 
@@ -54,8 +58,8 @@ After updating, open a saved analysis in **Explore results** and select a **?** 
 
 **Check the update:** open Results database and save the complete Excel table again. “MSA used (recorded)” and “Requested MSA setting” are separate columns. Blank recorded cells mean that the original result did not record that value. Existing predictions and selection criteria are unchanged; no new GPU run is required.
 
-Approve public MSA sequence transfer once. Approval persists across single analyses, batches and reloads. It is saved per account, or per installation without login. Revoke it in Environment & setup. Cached and local MSA searches do not send sequences externally.
+Approve public MSA sequence transfer once. Approval persists across single analyses, batches and reloads. It is saved per account, or per browser in personal mode. Revocation clears all personal browser approvals for this installation. Revoke it in Environment & setup. Cached and local MSA searches do not send sequences externally.
 
 This update also fixes re-scoring of ColabFold and multi-engine results. To re-score an older analysis, first read [saved-analysis recovery](rescoring.en.md). Updating alone does not recalculate existing results.
 
-**Verify the update.** Check for `0.4.8rc21` and your previous jobs. New environment checks show GPU wait and check time separately. Old checks show an unrecorded GPU wait.
+**Verify the update.** Check for `0.4.8rc22` and your previous jobs. New environment checks show GPU wait and check time separately. Old checks show an unrecorded GPU wait.

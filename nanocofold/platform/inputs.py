@@ -202,6 +202,9 @@ def normalized_fasta_config(workspace: Path, payload: dict) -> dict:
     for section in ("run", "target"):
         if section in override and not isinstance(override[section], dict):
             raise ValueError(f"{section} 설정은 객체여야 합니다.")
+    # A new FASTA has its own reference and numbering. A previous review's
+    # reference path may be stale or belong to a different target entirely.
+    override.pop("input_review", None)
     if "mode" in payload:
         override.setdefault("run", {})["mode"] = payload["mode"]
     if "hotspots" in payload:
@@ -437,11 +440,15 @@ class InputManager:
         if type(mock) is not bool:
             raise ValueError("mock는 true/false여야 합니다.")
         entries = proteins(payload.get("proteins"))
-        settings = validate_settings(payload.get("settings", {}))
+        override = payload.get("config", {})
+        if not isinstance(override, dict) or not isinstance(override.get("complex", {}), dict):
+            raise ValueError("설정은 객체여야 합니다.")
+        imported = override.get("complex", {})
+        settings = validate_settings(payload.get("settings", imported))
         if settings.get("primary_pair") and not set(settings["primary_pair"]) <= {p["id"] for p in entries}:
             raise ValueError("primary_pair가 실제 분석 체인에 없습니다.")
-        anchor = payload.get("anchor_chain", "A")
-        interest = payload.get("interest_positions", [])
+        anchor = payload.get("anchor_chain", imported.get("anchor_chain", "A"))
+        interest = payload.get("interest_positions", imported.get("interest_positions", []))
         if not isinstance(anchor, str) or anchor not in {entry["id"] for entry in entries}:
             raise ValueError("anchor_chain은 실제 분석 체인 ID여야 합니다.")
         positions = {position for entry in entries for position in entry["original_positions"]}
@@ -450,13 +457,15 @@ class InputManager:
             raise ValueError("interest_positions는 실제 분석 구간의 중복 없는 원본 잔기 번호 정수 목록이어야 합니다.")
         folder = self.root / secrets.token_hex(16)
         folder.mkdir()
-        override = payload.get("config", {})
-        if not isinstance(override, dict):
-            raise ValueError("설정은 객체여야 합니다.")
+        # A reviewed comparison cannot retain a single-engine key (or vice
+        # versa), old reference paths, or chains from imported settings.
+        override = {key: value for key, value in override.items() if key not in {"complex", "input_review"}}
         cfg = _deep_merge(override, {"run": {"mode": "complex", "mock": mock, "seed": settings["seeds"][0]}, "target": {"sequence": entries[0]["sequence"], "fasta": None, "pdb": None},
                "complex": {**settings, "proteins": payload["proteins"], "reference_path": None,
                            "anchor_chain": anchor, "interest_positions": interest},
                "screen": {"comparison": {"enabled": False}}})
+        if "metadata" in imported:
+            cfg["complex"]["metadata"] = imported["metadata"]
         from ..complex_comparison import configure
         configure(cfg, settings)
         upload = payload.get("reference")
@@ -697,7 +706,9 @@ class InputManager:
         name, sequence = rows[0]
         cfg["run"].update(name=payload.get("name", name), mock=mock_mode)
         cfg["target"].update(name=payload.get("target_name", name), sequence=sequence, fasta=None,
-                              pdb=None, chain="A", aux_chains=[], hotspots=payload.get("hotspots", "auto"))
+                              pdb=None, chain="A", aux_chains=[],
+                              hotspots=payload.get("hotspots", cfg["target"].get("hotspots", "auto")))
+        cfg.pop("input_review", None)
         cfg["structure"]["provider"] = "mock" if cfg["run"]["mock"] else provider
         if not cfg["run"]["mock"] and cfg["structure"]["provider"] not in {"boltz2", "chai1"}:
             raise ValueError("서열 입력은 Boltz-2 또는 Chai-1로 표적 구조를 먼저 예측해야 합니다.")
@@ -705,7 +716,11 @@ class InputManager:
         if cfg["structure"]["msa"]["backend"] not in {"empty", "cache", "mmseqs", "colabfold_search"}:
             raise ValueError("지원하지 않는 표적 MSA 방식입니다. empty/cache/mmseqs/colabfold_search 중 등록된 방식을 선택하세요.")
         cfg["truncate"]["enabled"] = False
-        (folder / "target.fasta").write_text(f">{name}\n{sequence}\n")
+        # apply_regions writes chain A and any requested crop to target.fasta.
+        # Preserve the separately hashed, normalized record before that rewrite.
+        source = folder / "source.fasta"
+        source.write_text(f">{name}\n{sequence}\n", encoding="utf-8")
+        shutil.copyfile(source, folder / "target.fasta")
         self._sequences(folder, cfg, payload)
         raw_paste = not any(line.strip().lstrip("\ufeff").startswith(">") for line in payload.get("content", "").splitlines())
         from ..utils.seq import nucleotide_ambiguity_hint
@@ -717,7 +732,8 @@ class InputManager:
             sequence_warnings.append(nucleotide_hint)
         review = {"source": {"kind": "raw_amino_acid_paste" if raw_paste else "fasta",
                               "assigned_sequence_id": name if raw_paste else None,
-                              "sha256": sha256(folder / "target.fasta")},
+                              "file": source.name, "sha256": sha256(source),
+                              "submitted_text_sha256": hashlib.sha256(payload["content"].encode("utf-8")).hexdigest()},
                   "target_sequence": sequence, "warnings": sequence_warnings,
                   "predictions_executed": False}
         cfg, review = apply_regions(folder, cfg, review, payload)

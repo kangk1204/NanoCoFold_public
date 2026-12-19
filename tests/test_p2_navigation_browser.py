@@ -69,6 +69,7 @@ def test_delayed_history_restore_respects_latest_navigation(navigation_app, late
         if os.environ.get('NANOCOFOLD_UI_SOURCE'):
             page.route('**/assets/platform.js', lambda route: route.fulfill(
                 path=source, content_type='application/javascript'))
+        assert page.request.post(url.rstrip("/")+"/personal/open",headers={"x-start-key":app.state.start_key}).status == 204
         page.goto(url + '?view=jobs#candidate-details')
         expect(page.locator('body')).to_have_attribute('data-startup', 'ready')
         page.evaluate('window.__testIntervals.forEach(clearInterval)')

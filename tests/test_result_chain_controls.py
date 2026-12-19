@@ -49,6 +49,20 @@ def test_chain_buttons_select_saved_chain_and_canvas_resizes(report, width, heig
         expect(page.locator("#select-result-target")).to_be_enabled()
         before = page.evaluate("JSON.stringify(state.rows)")
         assert page.locator("#structure-view").bounding_box()["height"] == pytest.approx(expected_height, abs=2)
+        # Read-only textareas may keep the caret at the end even on Home.
+        sequence = page.locator("#vhh-sequence-value")
+        sequence.focus()
+        for key, bounds, labels in [
+            ("Home", [0, 0], ["Y:1"]),
+            ("ArrowRight", [1, 1], ["Y:2"]),
+            ("Shift+ArrowRight", [1, 2], ["Y:2"]),
+            ("Shift+ArrowRight", [1, 3], ["Y:2", "Y:3"]),
+            ("End", [9, 9], ["Y:10"]),
+        ]:
+            page.keyboard.press(key)
+            assert sequence.evaluate("el => [el.selectionStart, el.selectionEnd]") == bounds
+            page.wait_for_function("expected => JSON.stringify(state.viewer.selectedLabels) === JSON.stringify(expected)", arg=labels)
+        expect(sequence).to_have_value("ACCDEFGHIK")
         # Verify MolStar's actual selection, as well as saved residue labels.
         for role, chain in [("target", "X"), ("binder", "Y")]:
             page.locator(f'[data-layer="{role}"]').uncheck()

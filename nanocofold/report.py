@@ -21,6 +21,7 @@ from .config import ASSET_ROOT, _external_viewer_url, cfg_get, resolve_run_artif
 from .binding_site_assessment import hotspot_assessment
 from .hotspots import requests_automatic_hotspots
 from .utils.misc import to_native
+from .utils.mock_exports import mock_records
 from .utils.atomic import check_output, write_bytes
 from .utils.presentation import portable_metadata
 from .vendor_assets import VENDOR_SHA256, VIEWER_ASSETS, LICENSE_ASSETS
@@ -212,6 +213,13 @@ def _source_identity(row: dict) -> str | None:
         if engine and identifier.startswith(str(engine) + "__"):
             return identifier[len(str(engine)) + 2:]
     return identifier
+
+
+def _only_unassessed(row: dict) -> bool:
+    codes = {code.strip() for code in str(row.get("exclusion_reason") or "").split(";") if code.strip()}
+    if isinstance(row.get("exclusion_reasons"), list):
+        codes.update(str(code) for code in row["exclusion_reasons"] if code)
+    return bool(codes) and codes <= {"developability_unassessed", "iptm_unassessed", "eligibility_unassessed"}
 
 
 def _report_presentation(scored: pd.DataFrame | None, selected: pd.DataFrame | None, cfg: dict) -> dict:
@@ -489,6 +497,7 @@ def generate_report(
     env.globals["report_term"] = lambda value: Markup('<span data-report-i18n>') + escape(str(value)) + Markup('</span>')
     from .developability import review_only_hold
     env.globals["developability_review_only"] = review_only_hold
+    env.globals["only_unassessed"] = _only_unassessed
     env.filters["display_number"] = display_number
     template = env.get_template("report.html.j2")
 
@@ -512,7 +521,11 @@ def generate_report(
                                          str(cfg_get(cfg, "run.mode", "")))
     all_selected_rows = _frame_records(selected, limit=len(selected)) if selected is not None else None
     display_rows = _selection_display_records(all_scored_rows, all_selected_rows)
-    scored_rows = display_rows[:int(cfg_get(cfg, "report.top_n_table", 50))]
+    ranking_held = any(row.get("ranking_status") == "held" for row in display_rows)
+    table_limit = int(cfg_get(cfg, "report.top_n_table", 50))
+    # A held population has no meaningful top-N. Show modest cohorts in full
+    # while bounding the duplicated static tables for very large libraries.
+    scored_rows = display_rows[:max(table_limit, 200) if ranking_held else table_limit]
     selected_rows = (all_selected_rows or [])[:50]
 
     selected_total = int(len(selected)) if selected is not None else 0
@@ -640,6 +653,8 @@ def generate_report(
         "hotspot_set_rows": _frame_records(hotspot_sets_df, limit=100),
         "hotspot_set_total": int(len(hotspot_sets_df)),
         "hotspot_set_omitted": max(0, int(len(hotspot_sets_df)) - 100),
+        "ranking_held": ranking_held,
+        "mock_run": mock_records(recorded_cfg or cfg, display_rows),
         "mock_zero_selection": cfg_get(recorded_cfg or cfg, "run.mock") is True
                                and selected is not None and selected_total == 0,
         "mock_cdr_unassessed": sum(row.get("model_record", True) is True and

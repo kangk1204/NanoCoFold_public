@@ -112,8 +112,10 @@ def execute(workspace: Path, identifier: str) -> int:
         if store.get(identifier)["state"] in {"cancelling", "cancelled", "budget_exhausted"}:
             raise KeyboardInterrupt("작업 시작 전 취소 요청")
         cfg = load_config(job["config_path"])
+        store.require_msa_consent(cfg, job.get("researcher"))
         scope = getattr(shell, "cancellation_scope", lambda _check: contextlib.nullcontext())
-        with shell.managed_processes(store, job), scope(lambda: store.get(identifier)["state"] in {"cancelling", "cancelled", "budget_exhausted"}):
+        from ..network_support import record_attempt
+        with record_attempt(workspace, job), shell.managed_processes(store, job), scope(lambda: store.get(identifier)["state"] in {"cancelling", "cancelled", "budget_exhausted"}):
             if job["kind"] == "diagnostics":
                 from ..diagnostics import doctor
                 if job.get("environment_only"):
@@ -167,7 +169,10 @@ def execute(workspace: Path, identifier: str) -> int:
                             {"path": destination.name, "sha256": info["sha256"], "source": "verified_job_snapshot"}))
                     except FileNotFoundError:
                         pass  # FASTA or older direct CLI inputs have no reference.
-                extra["result_id"] = Path(job["run_dir"]).name
+                from .results import TABLES
+                markers = ("run_state.json", "complex_results.json", "models.csv", "summary.json",
+                           "result.json", "retained/manifest.json", *TABLES)
+                extra["result_id"] = run_root.name if any((run_root / name).is_file() for name in markers) else None
         if code == 0:
             state = "complete"
             if not (job["kind"] == "analysis" and job["mode"] == "complex"):
@@ -177,7 +182,8 @@ def execute(workspace: Path, identifier: str) -> int:
                 from .results import ResultReader
                 reader = ResultReader(Path(job["run_dir"]))
                 summary = reader.summary()
-                if summary["failed_candidates"] or summary["issues"]:
+                if (summary["failed_candidates"] or summary["issues"]
+                        or summary.get("status") == "partial_failure" or summary.get("complete") is False):
                     state = "partial_failure"
                 extra["summary"] = summary
         elif code == 130:

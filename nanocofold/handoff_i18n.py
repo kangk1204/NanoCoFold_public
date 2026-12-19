@@ -13,6 +13,9 @@ from typing import Any
 
 # (diagnostic codes, original validator message, Korean and English presentation)
 MESSAGE_CATALOG = (
+    (('mock_order_blocked',), 'MOCK practice results cannot be used for ordering.',
+     'MOCK 연습 결과는 발주에 사용할 수 없습니다.',
+     'MOCK practice results cannot be used for ordering.'),
     (('developability_review_required',), '{0}: developability review is incomplete.',
      '{0}: 개발가능성 검토가 완료되지 않았습니다.',
      '{0}: developability review is incomplete.'),

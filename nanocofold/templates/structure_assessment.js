@@ -295,13 +295,18 @@
     const side=z=>z>top?1:z<bottom?-1:0;
     out.boundary=[bottom,top];out.outerZ=positive?top:bottom;
     out.intrusion=m.B.filter(r=>side(tmFit(r.ca)[2])===0).length;
+    // Cα traces still have a membrane frame even without heavy-atom contacts.
+    Object.defineProperty(out,'planeTransform',{value:tmFit});
     const sideOf=([i])=>side(tmFit(m.A[i].ca)[2])*(positive?1:-1);
     if(m.diagnostics.contacts==null)return;
     out.exteriorPairs=m.contacts.filter(x=>sideOf(x)===1).length;
     out.interiorPairs=m.contacts.filter(x=>sideOf(x)===-1).length;
-    if(m.cdr&&m.sites.size)out.exteriorCdrSitePairs=m.contacts.filter(([i,j])=>
-      m.sites.has(i)&&m.cdr.has(m.B[j].label)&&sideOf([i])===1&&side(tmFit(m.B[j].ca)[2])===(positive?1:-1)).length;
-    Object.defineProperty(out,'planeTransform',{value:tmFit});
+    if(m.cdr&&m.sites.size) {
+      const pairs=m.contacts.filter(([i,j])=>m.sites.has(i)&&m.cdr.has(m.B[j].label)&&
+        sideOf([i])===1&&side(tmFit(m.B[j].ca)[2])===(positive?1:-1));
+      out.exteriorCdrSitePairs=pairs.length;
+      out.exteriorCdrSites=[...new Set(pairs.map(([i])=>i+1))].sort((a,b)=>a-b);
+    }
   }
   function compare(m,ref,options={}) {
     const chains=[...ref.chains.values()], possible=chains.filter(c=>!options.target||c.id===options.target)
@@ -319,7 +324,7 @@
       siteRmsd:site.length===m.sites.size?rms(site,transform):null,binderRmsd:null,
       siteShared:null,siteNative:null,siteRecovery:null,sitePartner:null,
       fnat:null,dockQ:null,iRmsd:null,lRmsd:null,nativePairs:null,recovered:null,predictedPairs:null,
-      referenceAlpha:null,spanRmsd:null,boundary:null,intrusion:null,exteriorPairs:null,interiorPairs:null,exteriorCdrSitePairs:null};
+      referenceAlpha:null,spanRmsd:null,boundary:null,intrusion:null,exteriorPairs:null,interiorPairs:null,exteriorCdrSitePairs:null,exteriorCdrSites:null};
     if(b) {
       out.binderRmsd=rms(b.rows.map(([i,r])=>[m.B[i].ca,r.ca]),transform);
       complexMetrics(out,t.rows.map(([i])=>m.A[i]),b.rows.map(([i])=>m.B[i]),t.rows.map(([,r])=>r),b.rows.map(([,r])=>r));

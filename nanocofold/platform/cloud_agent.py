@@ -177,6 +177,13 @@ class Agent:
             db.execute('CREATE TABLE IF NOT EXISTS cloud_sync (id TEXT PRIMARY KEY,remote_id TEXT,result_synced INTEGER DEFAULT 0,action_id TEXT)')
         self.stop=False;self.diagnostics={};self.sync_errors={}
         self.export_errors={};self.export_thread=None;self.export_lock=threading.Lock()
+        self.export_retry={}
+        self.transfer_notice = {
+            "destination": getattr(client, "hostname", "*.chatgpt.site"),
+            "data": ["reviewed inputs and sequences", "configuration", "result files and structures",
+                     "job status and last 64000 log bytes", "compute hostname"],
+            "public_msa": "External MSA is separate and subject to local consent.",
+        }
         self.heartbeat_stop=threading.Event()
     @staticmethod
     def capabilities():
@@ -186,7 +193,9 @@ class Agent:
         python_files = {str(path.relative_to(root)): sha256(path)
                         for path in sorted(root.rglob('*.py'))
                         if '__pycache__' not in path.parts}
-        return {'comparison_public_api':True,'review_bound_diagnostics':True,'resume_action_receipts_v1':True,
+        templates = {path.relative_to(root).as_posix(): sha256(path)
+                     for path in (root/'templates').rglob('*') if path.is_file() and '__pycache__' not in path.parts}
+        return {'renderer_sha256':fingerprint(templates),'comparison_public_api':True,'review_bound_diagnostics':True,'resume_action_receipts_v1':True,
                 'mutation_region_selection':True,
                 'comparison_engine_selection':True,'comparison_predictors':list(AVAILABLE_ENGINES),
                 'complex_comparison':True,'complex_comparison_schema':1,'complex_comparison_predictors':list(AVAILABLE_ENGINES),
@@ -283,7 +292,12 @@ class Agent:
             accession=str(payload.get('accession','')).strip()
             if not re.fullmatch(r'[A-Za-z0-9]{6,10}(?:-[0-9]+)?',accession):raise ValueError('UniProt accession 형식 오류')
             with urllib.request.urlopen('https://rest.uniprot.org/uniprotkb/'+accession+'.fasta',timeout=30) as r:
-                fasta=r.read(100000).decode()
+                from ..network_support import InvalidResponse, validate_response_length
+                content = r.read(100001)
+                if len(content) > 100000:
+                    raise InvalidResponse("UniProt FASTA 응답 길이가 100,000바이트를 초과했습니다.")
+                validate_response_length(r, len(content))
+                fasta = content.decode()
             from .inputs import parse_fasta
             name,sequence=parse_fasta(fasta,single=True,candidate_ids=False)[0]
             response={'state':'complete','response':{'name':name,'sequence':sequence,'accession':accession,'isoform':accession.split('-',1)[1] if '-' in accession else 'canonical','source_url':'https://rest.uniprot.org/uniprotkb/'+accession+'.fasta','fasta_sha256':hashlib.sha256(fasta.encode()).hexdigest()}}
@@ -301,6 +315,7 @@ class Agent:
                 cfg=normalized_config(self.workspace,override)
                 context={'input_id':None,'settings_sha256':json_sha256(cfg),'input_sha256':None,
                          'bound':False,'settings_match':False,'inputs_match':False}
+            self.manager.store.require_msa_consent(cfg)
             self.diagnostics=public_diagnostics(doctor(cfg, environment_only='input_id' not in payload))
             context.update(checked_at=checked_at(),installation_identity=self.installation_identity(),ok=self.diagnostics.get('ok') is True)
             self.diagnostics.update(review_context=context,capabilities=self.capabilities(),agent_version=AGENT_VERSION)
@@ -376,13 +391,15 @@ class Agent:
                             row['numbering']='sequence'
                     result['review'].update(hotspot_mode=hotspot_mode,hotspot_mapping=hotspot_mapping)
                     result=self.inputs._save(Path(result['config_path']).parent,result['config'],result['review'])
+            self.manager.store.require_msa_consent(result["config"])
             result,receipt=self.save_review_receipt(result,mode,settings)
+            print(f'[cloud input {result["input_id"]}] {json.dumps(self.transfer_notice)}', flush=True)
             response={'state':'complete','response':{'input_id':result['input_id'],'review':result['review'],'config':result['config'],'mode':mode,
-                      'review_receipt':receipt,'capabilities':self.capabilities(),'agent_version':AGENT_VERSION}}
+                      'transfer_notice':self.transfer_notice,'review_receipt':receipt,'capabilities':self.capabilities(),'agent_version':AGENT_VERSION}}
             # Preserve originals and applied config in private cloud storage.
             folder=Path(result['config_path']).parent
             for p in folder.rglob('*'):
-                if p.is_file() and p.stat().st_size<=100*1024*1024:
+                if not p.is_symlink() and p.is_file() and p.stat().st_size<=100*1024*1024:
                     self.client.upload('inputs/'+result['input_id']+'/'+str(p.relative_to(folder)),p)
         else:raise ValueError('지원하지 않는 동기화 요청')
         with self.manager.store.connect() as db:db.execute('INSERT INTO cloud_operations VALUES(?,?)',(op['id'],json.dumps(response,ensure_ascii=False)))
@@ -585,12 +602,20 @@ class Agent:
         generation=self.result_generation(job)
         if self.result_generation(self.manager.store.get(job['id']))!=generation:return False
         revision=uuid.uuid4().hex
-        root=Path(job['run_dir']); bundle=self.root/'bundles'/cloud_id/revision
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", cloud_id):
+            raise ValueError("Invalid cloud result ID")
         prefix='results/'+cloud_id+'/'+revision+'/'
-        meta=build_bundle(root,bundle,snapshot_root=Path(job['config_path']).parent)
-        if self.result_generation(self.manager.store.get(job['id']))!=generation:return False
-        for p in bundle.rglob('*'):
-            if p.is_file():self.client.upload(prefix+str(p.relative_to(bundle)),p)
+        # Never derive local paths from a remote identifier. Only the scratch
+        # tree created by this attempt is removed, including on failed upload,
+        # failed build, or a concurrent resume. Legacy bundles are untouched.
+        with tempfile.TemporaryDirectory(prefix="export-", dir=self.root) as staging:
+            bundle = Path(staging)
+            meta=build_bundle(Path(job['run_dir']),bundle,snapshot_root=Path(job['config_path']).parent)
+            if self.result_generation(self.manager.store.get(job['id']))!=generation:return False
+            for p in bundle.rglob('*'):
+                if p.is_symlink():
+                    raise ValueError("Unexpected symlink in cloud result")
+                if p.is_file():self.client.upload(prefix+str(p.relative_to(bundle)),p)
         if self.result_generation(self.manager.store.get(job['id']))!=generation:return False
         meta={**meta,'index_key':prefix+'index.json','prefix':prefix,'bundle_revision':revision}
         self.client.request('agent/results',{'id':cloud_id,'metadata':meta})
@@ -610,11 +635,18 @@ class Agent:
         # archive is built or uploaded. SQLite retains pending work on restart.
         with self.export_lock:
             if self.stop or (self.export_thread and self.export_thread.is_alive()):return
+            generation = self.result_generation(job)
+            previous, until, delay = self.export_retry.get(identifier, (None, 0, 0))
+            if previous == generation and time.monotonic() < until:
+                return
             def transfer():
                 try:
                     self.sync_result(identifier,job)
                     self.export_errors.pop(identifier,None)
+                    self.export_retry.pop(identifier,None)
                 except Exception as exc:
+                    retry = min(300, delay * 2) if previous == generation else 30
+                    self.export_retry[identifier] = (generation, time.monotonic() + retry, retry)
                     self.export_errors[identifier]=f'{type(exc).__name__}: {exc}'
                     print(f'[export] {identifier}: {type(exc).__name__}: {exc}',flush=True)
             self.export_thread=threading.Thread(target=transfer,name='sites-result-upload',daemon=True)
@@ -656,6 +688,8 @@ class Agent:
                         # Committed jobs retain their independent snapshots even
                         # if the synchronizer stopped before writing cloud_sync.
                         cfg,_=self.reviewed_diagnostics_config({'input_id':request['input_id'],'mode':request['mode']})
+                        self.manager.store.require_msa_consent(cfg)
+                        print(f'[cloud job {identifier!r}] {json.dumps(self.transfer_notice)}', flush=True)
                         # Cloud result prefixes are owned by the cloud submission.
                         # Enable canonical alias reuse only after both agent and
                         # Site support an ownership-checked source-result resolver.
@@ -678,6 +712,7 @@ class Agent:
                         with self.manager.store.connect() as db:db.execute('UPDATE cloud_sync SET action_id=?,result_synced=0 WHERE id=?',(action_id,identifier))
                 logs=self.manager.logs(job['id'],max(0,Path(job['log_path']).stat().st_size-64000) if Path(job['log_path']).exists() else 0)
                 public={k:v for k,v in job.items() if k not in ('config_path','run_dir','log_path','gpu_lock','descendants','last_descendants')};public.update(logs=logs['text'],agent_id=self.agent_id)
+                public['transfer_notice'] = self.transfer_notice
                 public['logs']=public_log(public['logs'])
                 if public.get('error'):public['error']=public_error(ValueError(public['error']))
                 public=public_diagnostics(public)
@@ -705,6 +740,7 @@ class Agent:
             except Exception as exc:print(f'[heartbeat] {type(exc).__name__}: {exc}',flush=True)
             self.heartbeat_stop.wait(5)
     def run(self):
+        print(f'[cloud transfers] {json.dumps(self.transfer_notice)}', flush=True)
         self.manager.start()
         heartbeat=threading.Thread(target=self.heartbeat_loop,name='sites-heartbeat',daemon=True)
         heartbeat.start()

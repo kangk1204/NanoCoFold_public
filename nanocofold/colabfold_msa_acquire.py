@@ -7,6 +7,7 @@ A persisted ticket is resumed; ambiguous POST outcomes are never reposted.
 """
 from __future__ import annotations
 
+import base64
 import fcntl
 import gzip
 import hashlib
@@ -18,14 +19,18 @@ import re
 import tarfile
 import tempfile
 import time
+import urllib.request
+import zlib
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Mapping
-from urllib.parse import urlencode
+from urllib.parse import unquote_to_bytes, urlencode, urlsplit
 
+from .network_support import (ProxyConfigurationError, is_html, network_code, request_failure,
+                              transfer, validate_response_length)
 from .colabfold_msa import cached_monomer, promote_monomer, read_monomer, sequence_hash
 
 PROVIDER = "colabfold_mmseqs2_public"
@@ -51,15 +56,58 @@ class Response:
     body: bytes
 
 
+def _connection(timeout):
+    proxies = urllib.request.getproxies()
+    raw = proxies.get("https") or proxies.get("all")
+    if not raw or urllib.request.proxy_bypass(HOST):
+        return http.client.HTTPSConnection(HOST, timeout=timeout), False
+    # Only an HTTP CONNECT proxy. Never downgrade a TLS proxy URL to HTTP,
+    # silently bypass an invalid proxy, or forward proxy credentials to HOST.
+    try:
+        proxy = urlsplit(raw if "://" in raw else "http://" + raw)
+        if (proxy.scheme != "http" or not proxy.hostname or proxy.port == 0
+                or proxy.path not in ("", "/") or proxy.query or proxy.fragment
+                or any(ord(c) <= 32 or ord(c) == 127 for c in raw)):
+            raise ValueError
+        headers = {}
+        if proxy.username is not None:
+            credentials = unquote_to_bytes(proxy.username) + b":" + unquote_to_bytes(proxy.password or "")
+            headers["Proxy-Authorization"] = "Basic " + base64.b64encode(credentials).decode("ascii")
+        connection = http.client.HTTPSConnection(proxy.hostname, proxy.port or 80, timeout=timeout)
+        connection.set_tunnel(HOST, 443, headers=headers)
+        return connection, True
+    except (ValueError, http.client.InvalidURL):
+        raise ProxyConfigurationError("MSA requires an HTTP CONNECT proxy for HTTPS.") from None
+
+
 class OfficialTransport:
     """Pinned HTTPS host, bounded body, separate connection/read timeouts."""
     def request(self, method, path, *, data=None, timeout=(6.02, 60.0)):
         if method not in ("GET", "POST") or not path.startswith("/"):
             raise MSAAcquisitionError("Unsupported MSA transport request")
-        connection = http.client.HTTPSConnection(HOST, timeout=timeout[0])
+        operation = "SUBMIT" if method == "POST" else "POLL" if path.startswith("/ticket/") else "DOWNLOAD"
+        with transfer("MSA", operation) as event:
+            response = self._request(method, path, data, timeout)
+            event["status"] = response.status
+            if response.status == 200 and is_html(response.body):
+                event["error"] = "UNEXPECTED_HTML"
+            return response
+
+    def _request(self, method, path, data, timeout):
+        connection = None
+        proxied = False
         try:
-            connection.connect()
-            connection.sock.settimeout(timeout[1])
+            try:
+                connection, proxied = _connection(timeout[0])
+                connection.connect()
+                connection.sock.settimeout(timeout[1])
+            except (OSError, ValueError, http.client.HTTPException) as exc:
+                # No request bytes have left for the origin. Never infer this
+                # from an exception type once request() has begun.
+                exc.ncf_before_request = True
+                if proxied and network_code(exc) in ("REFUSED", "DNS", "NO_ROUTE"):
+                    exc.ncf_proxy_failure = True
+                raise
             body = urlencode(data).encode() if data is not None else None
             headers = {"User-Agent": "NanoCoFold-public-MSA/1", "Accept": "application/json"}
             if body is not None:
@@ -72,9 +120,12 @@ class OfficialTransport:
                 if size > MAX_BYTES:
                     raise MSAAcquisitionError("MSA response exceeds bounded download size")
                 chunks.append(chunk)
+            if response.status == 200:
+                validate_response_length(response, size)
             return Response(response.status, {key.lower(): value for key, value in response.getheaders()}, b"".join(chunks))
         finally:
-            connection.close()
+            if connection is not None:
+                connection.close()
 
 
 def _atomic(path, data):
@@ -184,7 +235,7 @@ def _safe_alignments(archive, queries):
                     if len(content) != member.size:
                         raise MSAAcquisitionError("Truncated MMseqs2 archive member")
                     files[member.name] = content.decode("utf-8")
-    except (tarfile.TarError, UnicodeError, OSError, EOFError) as exc:
+    except (tarfile.TarError, UnicodeError, OSError, EOFError, zlib.error) as exc:
         raise MSAAcquisitionError("Damaged MMseqs2 archive") from exc
     if set(files) != set(ARCHIVE_NAMES):
         raise MSAAcquisitionError("MMseqs2 archive lacks required alignment databases")
@@ -334,8 +385,10 @@ def _acquire_monomers(cache_dir, queries, *, approved_sequences, authorization_k
                 raise MSAAcquisitionError("Existing MSA ticket receipt damaged; preserve it") from exc
             if old.get("provider") != provider or old.get("mode") != mode or not set(missing).intersection(old_queries):
                 continue
+            if candidate.get("status") == "new" and candidate.get("requests", {}).get("post") == 0:
+                continue
             if candidate.get("status") in ("submitting", "uncertain"):
-                raise UncertainSubmission("Overlapping MSA submission outcome is uncertain; automatic POST retry is disabled")
+                raise UncertainSubmission("Overlapping MSA submission outcome is uncertain; automatic POST retry is disabled. 접수 여부가 불확실합니다. 기록을 보존하고 관리자에게 접수 여부를 확인하세요.")
             if set(missing).issubset(old_queries) and set(old_queries).issubset(unique):
                 if (old.get(sources_key) != [approved_sequences[seq] for seq in old_queries]
                         or (not public and old.get("authorization_kind") != authorization_kind)):
@@ -362,13 +415,13 @@ def _acquire_monomers(cache_dir, queries, *, approved_sequences, authorization_k
         else:
             state = {"schema_version": 1, "identity": identity, "status": "new", "requests": {"post": 0, "poll": 0, "download": 0}}
         if state["status"] in ("submitting", "uncertain"):
-            raise UncertainSubmission("Previous MSA submission outcome is uncertain; automatic POST retry is disabled")
+            raise UncertainSubmission("Previous MSA submission outcome is uncertain; automatic POST retry is disabled. 접수 여부가 불확실합니다. 기록을 보존하고 관리자에게 접수 여부를 확인하세요.")
         if state["status"] in ("ERROR", "MAINTENANCE", "failed"):
             raise MSAAcquisitionError("Previous MSA ticket failed; preserve its receipt for investigation")
         if state.get("status") not in {"new", "rate_limited", "PENDING", "RUNNING", "COMPLETE", "UNKNOWN", "RATELIMIT", "published"}:
             raise MSAAcquisitionError("Persisted MSA ticket state is invalid; preserve its receipt")
         if "ticket_id" not in state and state["status"] not in {"new", "rate_limited"}:
-            raise MSAAcquisitionError("Persisted MSA ticket ID missing; automatic POST retry is disabled")
+            raise MSAAcquisitionError("Persisted MSA ticket ID missing; automatic POST retry is disabled. 접수 여부가 불확실합니다. 기록을 보존하고 관리자에게 접수 여부를 확인하세요.")
         if not archive_path.exists() and not allow_network:
             raise MSAAcquisitionError("Verified public MSA cache missing; explicit public acquisition is disabled")
         transport = transport or OfficialTransport()
@@ -404,9 +457,16 @@ def _acquire_monomers(cache_dir, queries, *, approved_sequences, authorization_k
                 except Exception as exc:
                     if state["status"] == "rate_limited":
                         raise
+                    if getattr(exc, "ncf_before_request", False):
+                        state["requests"]["post"] -= 1
+                        state["status"] = "rate_limited" if state["requests"]["post"] else "new"
+                        _save(receipt_path, state)
+                        failure = request_failure(exc)
+                        hint = failure["ko"] if failure else "연결 설정을 확인하세요."
+                        raise MSAAcquisitionError(f"공용 MSA 전송 전 연결 실패. {hint} 수정 후 다시 시도하세요.") from None
                     state["status"] = "uncertain"
                     _save(receipt_path, state)
-                    raise UncertainSubmission("MSA submission may have reached the service; preserved uncertain receipt, no automatic POST retry") from exc
+                    raise UncertainSubmission("MSA submission may have reached the service; preserved uncertain receipt, no automatic POST retry. 중복 제출을 막았습니다. 관리자에게 접수 여부를 확인하세요.") from None
         ticket = state["ticket_id"]
         if not isinstance(ticket, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", ticket):
             raise MSAAcquisitionError("Invalid persisted MSA ticket ID")
@@ -433,7 +493,19 @@ def _acquire_monomers(cache_dir, queries, *, approved_sequences, authorization_k
                     raise MSAAcquisitionError(f"MSA GET failed HTTP {response.status}; ticket retained")
                 return response
 
-        if not archive_path.exists():
+        alignments = None
+        if archive_path.exists():
+            archive = archive_path.read_bytes()
+            if len(archive) > MAX_BYTES or state.get("archive_sha256") != hashlib.sha256(archive).hexdigest():
+                raise MSAAcquisitionError("Persisted MSA download hash mismatch")
+            try:
+                alignments = _safe_alignments(archive, batch_queries)
+            except MSAAcquisitionError:
+                # Older builds persisted damaged responses under a valid hash.
+                # Recover only a completed, unpublished ticket with consent.
+                if not allow_network or state["status"] != "COMPLETE":
+                    raise
+        if alignments is None:
             for attempt in range(max_polls):
                 check_budget()
                 if state["status"] == "COMPLETE":
@@ -451,15 +523,19 @@ def _acquire_monomers(cache_dir, queries, *, approved_sequences, authorization_k
             if state["status"] != "COMPLETE":
                 raise MSAAcquisitionError("MSA polling budget exhausted; same ticket retained for resume")
             archive = get("/result/download/" + ticket, "download").body
+            with transfer("MSA", "DOWNLOAD") as event:
+                try:
+                    alignments = _safe_alignments(archive, batch_queries)
+                except MSAAcquisitionError:
+                    event["error"] = "UNEXPECTED_HTML" if is_html(archive) else "INVALID_RESPONSE"
+                    raise
+            # Publish only validated bytes. A crash while replacing a damaged
+            # legacy file must leave a resumable GET, never a mismatched pair.
+            if archive_path.exists():
+                archive_path.unlink()
             state["archive_sha256"] = hashlib.sha256(archive).hexdigest()
-            # Save the expected hash before publishing the archive; a crash
-            # after file replacement must remain resumable without another POST.
             _save(receipt_path, state)
             _atomic(archive_path, archive)
-        archive = archive_path.read_bytes()
-        if len(archive) > MAX_BYTES or state.get("archive_sha256") != hashlib.sha256(archive).hexdigest():
-            raise MSAAcquisitionError("Persisted MSA download hash mismatch")
-        alignments = _safe_alignments(archive, batch_queries)
         with tempfile.TemporaryDirectory(prefix="validated-", dir=directory) as temporary:
             sources = {}
             # Validate all returned queries before publishing any cache entries.

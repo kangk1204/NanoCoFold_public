@@ -529,12 +529,13 @@ def separate_ranking_required(frame, cfg):
 
 def write_synthesis_by_engine(selected, cfg, final_dir, sequence_column="sequence"):
     from . import handoff
+    from .utils.mock_exports import marked_frame
     metadata = ("predictor_engine", "source_sequence_id", "design_origin", "ranking_scope")
     outputs = {}
     for engine, frame in selected.groupby("predictor_engine", sort=False):
         directory = Path(final_dir) / ("engine_" + engine)
         directory.mkdir(parents=True, exist_ok=True)
-        write_csv(directory / "selected_candidates.csv", frame)
+        write_csv(directory / "selected_candidates.csv", marked_frame(cfg, frame))
         outputs[engine] = handoff.write_synthesis_sheet(frame, cfg, directory, sequence_column, metadata_columns=metadata)
     # Independent engine rankings do not decide a combined synthesis order.
     empty = selected.iloc[:0]

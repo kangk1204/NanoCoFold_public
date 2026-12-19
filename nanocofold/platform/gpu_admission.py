@@ -132,7 +132,7 @@ def shared_reservation(gpu, directory):
             uuid, index, total, free, utilization, processes = shared_snapshot(gpu)
         except (OSError, ValueError, ElementTree.ParseError, subprocess.SubprocessError):
             return {"reason": "telemetry"}, []
-        details = {"uuid": uuid, "total_mib": total, "free_mib": free, "utilization": utilization}
+        details = {"uuid": uuid, "index": index, "total_mib": total, "free_mib": free, "utilization": utilization}
         files = []
         for name in (uuid, index):
             handle = lifetime.enter_context(open_lock(directory / f"gpu-{name}.lock"))

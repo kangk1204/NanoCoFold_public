@@ -17,6 +17,7 @@ import yaml
 
 from ..config import ASSET_ROOT, resolve_run_artifact
 from ..binding_site_assessment import hotspot_filter_fraction
+from ..utils.mock_exports import MOCK_MARKER, MOCK_NOTICE, mock_records
 from ..utils.metric_provenance import metric_provenance
 from .errors import PublicIssues, public_error_data
 from .paths import contained, native, sha256
@@ -675,6 +676,8 @@ class ResultReader:
             # diagnostic snapshot when native files were explicitly pruned.
             if "handoff_diagnostics" not in summary:
                 summary["handoff_diagnostics"] = self.handoff_diagnostics()
+            if mock_records(self.config, self.retained["candidates"]["rows"]):
+                summary["mock"] = True
             return summary
         recorded_engines = self.engine_provenance()
         rows = self.all_rows()
@@ -717,7 +720,7 @@ class ResultReader:
                 expected = None
             return {**population, "handoff_diagnostics": self.handoff_diagnostics(), "id": self.root.name, "mode": "complex", "name": self.config.get("run", {}).get("name", self.root.name),
                     "total": len(rows), "scored_total": sum(_assessed(r) for r in rows), "failed_candidates": failures, "issues": issues,
-                    "mock": bool(self.config.get("run", {}).get("mock")), "status": status, "complete": status == "complete", "readonly": True,
+                    "mock": mock_records(self.config, rows), "status": status, "complete": status == "complete", "readonly": True,
                     "config": self.config, "state": self.state, "conditions": self.config.get("complex", {}),
                     "source_delivery_status": source_delivery_status, "delivery_artifact": delivery_artifact,
                     "source_report_status": source_report_status, "report_artifact": report_artifact,
@@ -750,7 +753,7 @@ class ResultReader:
         if finalized and successful_execution and (failures or issues or stage_failure):
             status = "partial_failure"
         return {**population, "handoff_diagnostics": self.handoff_diagnostics(), "id": self.root.name, "name": run.get("name", self.root.name), "path": str(self.root),
-                "mode": run.get("mode"), "mock": bool(run.get("mock")), "total": len(rows),
+                "mode": run.get("mode"), "mock": mock_records(self.config, rows), "total": len(rows),
                 "scored_total": sum(_assessed(row) for row in rows),
                 "eligible_total": sum(_assessed(row) and row.get("final_eligible") is True for row in rows),
                 "quality_eligible_total": sum(_assessed(row) and row.get("quality_eligible") is True for row in rows),
@@ -1375,11 +1378,12 @@ class ResultReader:
 
     def _fasta(self, rows):
         """Use the same complete sequence set for API and offline downloads."""
+        suffix = f" {MOCK_MARKER}" if mock_records(self.config, rows) else ""
         if self.config.get("run", {}).get("mode") == "complex":
             from ..complex import proteins
             entries = proteins(self.config["complex"]["proteins"], historical=True)
-            return "".join(f">{p['id']} {' '.join(p['name'].split())} original_positions={','.join(map(str, p['original_positions']))}\n{p['sequence']}\n" for p in entries)
-        return "".join(f">{row['candidate_id']}\n{row['sequence']}\n" for row in rows if row.get("sequence"))
+            return "".join(f">{p['id']} {' '.join(p['name'].split())} original_positions={','.join(map(str, p['original_positions']))}{suffix}\n{p['sequence']}\n" for p in entries)
+        return "".join(f">{row['candidate_id']}{suffix}\n{row['sequence']}\n" for row in rows if row.get("sequence"))
 
     def export_to_file(self, format: str, filters: dict | None = None):
         """Spool a full archive for HTTP delivery; caller removes the temp file.
@@ -1423,7 +1427,13 @@ class ResultReader:
             table["filtered_total"] = len(table["rows"])
         # Export the entire candidate set and preserve exploration criteria independently.
         all_table = self.candidates(limit=None)
-        rows, columns = all_table["rows"], all_table["columns"]
+        practice = mock_records(self.config, all_table["rows"])
+        prefix = "MOCK_" if practice else ""
+        if practice:
+            # Presentation copies only. Do not change native identifiers, scores or order.
+            all_table["columns"] = [MOCK_MARKER, *[key for key in all_table["columns"] if key != MOCK_MARKER]]
+            all_table["rows"] = [{**row, MOCK_MARKER: True} for row in all_table["rows"]]
+        columns = all_table["columns"]
         if format == "report_zip":
             return self._delivery_export(all_table, allowed, table)
         from ..utils.presentation import portable_metadata
@@ -1431,6 +1441,8 @@ class ResultReader:
         rows = all_table["rows"]
         provenance = {"summary": self.summary(report_artifact=report_artifact), "filters": allowed, "filtered_ids": [row["candidate_id"] for row in table["rows"]],
                       **self.provenance()}
+        if practice:
+            provenance["mock_notice"] = MOCK_NOTICE
         provenance = portable_metadata(provenance, root=self.root)
         def csv_bytes():
             from ..utils.spreadsheet import csv_cell, csv_headers
@@ -1440,9 +1452,9 @@ class ResultReader:
             writer.writerows([{key: csv_cell(json.dumps(native(value), ensure_ascii=False, allow_nan=False) if isinstance(value, (dict, list)) else value) for key, value in row.items()} for row in rows])
             return ("\ufeff" + stream.getvalue()).encode()
         if format == "csv":
-            return csv_bytes(), "text/csv; charset=utf-8", "candidates.csv"
+            return csv_bytes(), "text/csv; charset=utf-8", prefix + "candidates.csv"
         if format == "fasta":
-            return self._fasta(rows).encode(), "text/plain; charset=utf-8", "candidates.fasta"
+            return self._fasta(rows).encode(), "text/plain; charset=utf-8", prefix + "candidates.fasta"
         if format == "xlsx":
             from openpyxl import Workbook
             book = Workbook()
@@ -1471,20 +1483,22 @@ class ResultReader:
                     manifest.append([key, f"{index + 1}/{len(chunks)}", chunk])
             from ..utils.spreadsheet import deterministic_xlsx, force_text
             force_text(book)
-            return deterministic_xlsx(book), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "candidates.xlsx"
+            return deterministic_xlsx(book), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", prefix + "candidates.xlsx"
         if format == "html":
             payload = self._offline_payload(all_table, allowed, provenance, report_artifact=report_artifact)
-            return self._offline_document(payload), "text/html; charset=utf-8", "report_offline.html"
+            return self._offline_document(payload), "text/html; charset=utf-8", prefix + "report_offline.html"
         if format == "zip":
             stream = io.BytesIO() if destination is None else destination
             with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+                if practice:
+                    archive.writestr("MOCK_README.txt", MOCK_NOTICE.encode())
                 archive.writestr("candidates.csv", csv_bytes())
                 archive.writestr("manifest.json", json.dumps(native(provenance), ensure_ascii=False, indent=2))
-                archive.writestr("candidates.fasta", self.export("fasta")[0])
+                archive.writestr("candidates.fasta", self._fasta(rows).encode())
                 archive.writestr("report_offline.html", self._offline_document(self._offline_payload(all_table, allowed, provenance)))
                 for artifact in self.artifacts()["artifacts"]:
                     archive.write(self.artifact_path(artifact["path"]), "run/" + artifact["path"])
-            return stream.getvalue() if destination is None else destination, "application/zip", "result_package.zip"
+            return stream.getvalue() if destination is None else destination, "application/zip", prefix + "result_package.zip"
         raise ValueError("내보내기 형식은 report_zip/csv/xlsx/fasta/html/zip 중 하나입니다.")
 
     def _offline_payload(self, all_table, filters, provenance, *, delivery_artifact=False, report_artifact=False):
@@ -1514,7 +1528,10 @@ class ResultReader:
             # scores and structures, or fabricate an empty sequence download.
             sequences_fasta = None
         from ..utils.presentation import portable_metadata
-        return portable_metadata({"summary": self.summary(delivery_artifact=delivery_artifact, report_artifact=report_artifact), "candidates": all_table, "observations": observations,
+        summary = self.summary(delivery_artifact=delivery_artifact, report_artifact=report_artifact)
+        if summary.get("mock"):
+            summary["handoff_diagnostics"] = {**summary["handoff_diagnostics"], "mock": True, "mock_notice": MOCK_NOTICE}
+        return portable_metadata({"summary": summary, "candidates": all_table, "observations": observations,
                                   "sequences_fasta": sequences_fasta,
                                   "structures": structures, "pae_arrays": pae_arrays,
                                   "filters": filters, "provenance": provenance}, root=self.root)
@@ -1602,6 +1619,7 @@ class ResultReader:
         files = {"report.html": self._offline_document(payload, assets)}
         # This portable presentation is not an approval or a regenerated gate.
         # The source receipt's hash identifies the unchanged original bytes.
+        practice = payload["summary"].get("mock") is True
         files["handoff_diagnostics.json"] = json.dumps(payload["summary"]["handoff_diagnostics"],
             ensure_ascii=False, allow_nan=False, indent=2).encode()
         stream = io.StringIO()
@@ -1635,7 +1653,7 @@ class ResultReader:
                    "handoff_diagnostics.json presents the saved handoff receipt and its source hash. Computation completion and handoff readiness are separate. No revalidation or approval is performed.\n"
                    "delivery_manifest.json lists file hashes, sources, and the records for embedded coordinates and PAE.\n"
                    "Server paths are shown as relative paths or [local path]. Original calculation records remain in the full native archive.\n\n--- 한국어 ---\n\n")
-        files["README.txt"] = english.encode() + files["README.txt"]
+        files["README.txt"] = (MOCK_NOTICE.encode() if practice else b"") + english.encode() + files["README.txt"]
         for name in ("3DMOL_LICENSE.txt", "MOLSTAR_LICENSE.txt", "PLOTLY_LICENSE.txt", "vendor_manifest.json"):
             content, evidence = _resolve_viewer_asset({}, name, asset_root=ASSET_ROOT, local_only=True)
             if not evidence["ok"]:
@@ -1646,7 +1664,9 @@ class ResultReader:
                    "retention": "minimal" if self.retained else "full",
                    "capabilities": payload["summary"].get("capabilities"),
                    "omitted": ["MSA", "logs", "weights", "intermediate_files"] + (["PAE_arrays_removed_by_retention"] if self.retained else [])}
-        return package_report(files, native(receipt)), "application/zip", "report_delivery.zip"
+        if practice:
+            receipt["mock_notice"] = MOCK_NOTICE
+        return package_report(files, native(receipt)), "application/zip", "MOCK_report_delivery.zip" if practice else "report_delivery.zip"
 
 
 def _offline_fallback(encoded):

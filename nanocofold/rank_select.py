@@ -149,7 +149,7 @@ def ranking_policy(cfg: dict, frame: pd.DataFrame | None = None, *, selected: pd
         "applied_weights": applied,
         "ignored_weights": ignored,
         "cdr3_similarity": "normalized_levenshtein_v2; frequency-descending, length-descending, lexical-ascending greedy representatives",
-        "normalization": "batch z-score; no-contact rows and rows missing a nonzero-weighted metric measured in other successful candidates excluded/held; globally absent or entirely unmeasured metrics are recorded as ignored; fewer than two values or constant columns contribute zero",
+        "normalization": "batch z-score; no-contact rows and rows missing a nonzero-weighted metric measured in other successful candidates excluded/held; globally absent or entirely unmeasured metrics are recorded as ignored; no available nonzero weight holds ranking; fewer than two values or constant columns contribute zero",
         "normalization_population": "recorded ranking input in the same prediction engine, including controls; rows with unassessed CDR liabilities excluded when developability is weighted",
         "failed_row_handling": "failed/interrupted prediction rows are preserved with unavailable scores/ranks, excluded before normalization and never selected even under fallback",
         "selection": "filter recorded eligibility and controls, then apply diversity limits without renormalizing",
@@ -318,7 +318,9 @@ def ranking_warnings(frame: pd.DataFrame, cfg: dict) -> list[str]:
         labels = prediction_engine_labels(frame)
         return [f"{engine}: {notice}" for engine in recorded_prediction_engines(frame)
                 for notice in ranking_warnings(frame.loc[labels.eq(engine)], cfg)]
-    _, ignored = _available_weights(frame, cfg)
+    applied, ignored = _available_weights(frame, cfg)
+    if not any(applied.values()) and (frame["composite_score"].isna() & ~_failed_prediction_rows(frame)).any():
+        return ["적용할 수 있는 0이 아닌 가중치가 없어 종합점수·순위·선별을 보류합니다. 지표 평가 여부와 rank.weights 설정을 확인하세요."]
     notices = (["전체 성공 후보에서 미평가인 순위 지표: " + ", ".join(ignored)
                 + ". 해당 가중치를 제외하고 나머지 지표로 순위를 계산했습니다. 미평가를 0점이나 기준 미충족으로 해석하지 마세요."]
                if any(ignored.values()) else [])
@@ -410,10 +412,15 @@ def _available_weights(frame: pd.DataFrame, cfg: dict) -> tuple[dict, dict]:
     return applied, ignored
 
 
-def _weighted_unavailable_rows(frame: pd.DataFrame, cfg: dict) -> pd.Series:
+def _weighted_unavailable_rows(frame: pd.DataFrame, cfg: dict, *, pre_ranked=False) -> pd.Series:
     """Missing measurements must not acquire a favorable cohort median score."""
+    applied, _ = _available_weights(frame, cfg)
+    # With no measured nonzero weight the denominator is zero. Do not invent
+    # an ID-ordered tie. Existing pre-ranked records retain their saved scores.
+    if not pre_ranked and not any(applied.values()):
+        return pd.Series(True, index=frame.index)
     held = _hotspot_mapping_unavailable_rows(frame, cfg)
-    for metric, weight in _available_weights(frame, cfg)[0].items():
+    for metric, weight in applied.items():
         if weight:
             values = pd.to_numeric(frame[metric], errors="coerce")
             held |= ~np.isfinite(values).fillna(False)
@@ -478,7 +485,8 @@ def select_final(
     else:
         ranked = rank_candidates(frame, cfg, cdr_ranges, sequence_column)
     fallback = bool(cfg_get(cfg, "rank.fallback_to_ineligible", False)) if allow_fallback is None else allow_fallback
-    available = (~_failed_prediction_rows(ranked) & ~_interface_unavailable_rows(ranked, cfg) & ~_weighted_unavailable_rows(ranked, cfg)
+    available = (~_failed_prediction_rows(ranked) & ~_interface_unavailable_rows(ranked, cfg)
+                 & ~_weighted_unavailable_rows(ranked, cfg, pre_ranked=pre_ranked)
                  & ranked["composite_score"].notna())
     from .developability import selection_held
     if not ranked.empty:

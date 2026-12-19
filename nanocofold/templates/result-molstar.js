@@ -1,6 +1,30 @@
 /* Mol* 5.12.0, local assets and saved coordinates only. */
 "use strict";
 window.NanoCoFoldResultViewer = class NanoCoFoldResultViewer {
+  // A read-only textarea may scroll the page instead of moving the caret.
+  // Keep native copy shortcuts and the fixed end of a backwards selection.
+  static moveSequenceCaret(input, event) {
+    const key = event.key, size = input.value.length;
+    if (!size || event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented) return;
+    const left = key === "ArrowLeft" || key === "ArrowUp";
+    if (!left && !["ArrowRight", "ArrowDown", "Home", "End"].includes(key)) return;
+    event.preventDefault();
+    const {selectionStart: start, selectionEnd: end, selectionDirection} = input;
+    const backwards = selectionDirection === "backward";
+    const anchor = backwards ? end : start, caret = backwards ? start : end;
+    let next;
+    if (key === "Home") next = 0;
+    else if (key === "End") next = size;
+    else if (!event.shiftKey && start !== end) next = left ? start : end;
+    else next = caret + (left ? -1 : 1);
+    if (event.shiftKey) {
+      next = Math.max(0, Math.min(size, next));
+      input.setSelectionRange(Math.min(anchor, next), Math.max(anchor, next), next < anchor ? "backward" : "forward");
+    } else {
+      next = Math.max(0, Math.min(size - 1, next));
+      input.setSelectionRange(next, next);
+    }
+  }
   static sequenceResidues(sequence, data) {
     const empty = Array.from(sequence || "", () => null);
     if (!sequence || !/^[ACDEFGHIKLMNPQRSTVWY]+$/.test(sequence)) return empty;
@@ -194,7 +218,7 @@ window.NanoCoFoldResultViewer = class NanoCoFoldResultViewer {
         ...(atom ? {auth_atom_id: atom, ...(atomId != null ? {atom_id: atomId} : {})} : {})};
     })};
   }
-  async component(structure, schema, key, label, color, type, alpha = 1) {
+  async component(structure, schema, key, label, color, type, alpha = 1, sizeFactor) {
     const {StructureElement} = molstar.lib.structure, plugin = this.viewer.plugin;
     const loci = StructureElement.Loci.fromSchema(structure.obj.data, schema);
     if (StructureElement.Loci.isEmpty(loci)) return;
@@ -204,7 +228,7 @@ window.NanoCoFoldResultViewer = class NanoCoFoldResultViewer {
     if (!component) return;
     this.trackLabel(component, label);
     const repr = await plugin.builders.structure.representation.addRepresentation(component, {
-      type, color: "uniform", colorParams: {value: color}, typeParams: {alpha},
+      type, color: "uniform", colorParams: {value: color}, typeParams: sizeFactor == null ? {alpha} : {alpha, sizeFactor},
     });
     if (!this.representations.has(key)) this.representations.set(key, []);
     this.representations.get(key).push(repr);

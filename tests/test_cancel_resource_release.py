@@ -59,6 +59,30 @@ def _job(root, *, owner=True):
     return manager, job
 
 
+def test_cancel_clears_command_that_exits_just_before_terminal_write(tmp_path, monkeypatch):
+    """The command can exit between the last cleanup pass and finish()."""
+    manager, job = _job(tmp_path, owner=False)
+    store, identifier = manager.store, job["id"]
+    owner, command = (31001, "worker"), (31002, "guard")
+    running = dict((owner, command))
+    monkeypatch.setattr(jobs, "process_stamp", running.get)
+    store.update(identifier, state="running", pid=owner[0], process_stamp=owner[1])
+    store.register_process(identifier, *owner, *command)
+    store.update(identifier, state="cancelling", cancel_requested=True)
+    running.pop(owner[0])
+
+    def finish(attempt):
+        return store.finish(identifier, state="cancelled", expected_attempt=attempt)
+
+    assert finish(owner)["state"] == "cancelling"
+    assert store.registered_processes(identifier) == [command]
+    running.pop(command[0])
+    assert finish((31001, "previous"))["state"] == "cancelling"
+    assert store.registered_processes(identifier) == [command]
+    assert finish(owner)["state"] == "cancelled"
+    assert store.registered_processes(identifier) == []
+
+
 def _lock_free(path):
     with path.open("a+") as handle:
         try:

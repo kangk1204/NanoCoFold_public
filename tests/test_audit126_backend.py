@@ -101,7 +101,7 @@ def test_platform_default_is_distinct_and_owned_socket_closes(tmp_path, monkeypa
             assert globals_socket.getsockname()[1] > 0
             observed.append(globals_socket)
     observed = sockets
-    monkeypatch.setattr(app_module, "create_app", lambda *_: object())
+    monkeypatch.setattr(app_module, "create_app", lambda *_: type("Stub", (), {"state":type("State", (), {"start_key":"test"})})())
     monkeypatch.setattr(uvicorn, "Server", Server)
     app_module.serve(tmp_path, port=0, no_browser=True)
     text = capsys.readouterr().out

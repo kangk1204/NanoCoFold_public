@@ -210,7 +210,7 @@ def test_forced_cli_exit_keeps_core_reserved_until_its_real_shell_child_exits(in
     record = tmp_path / "core-child.json"
     child_code = ("import os,sys,json\nfrom pathlib import Path\n"
                   + "leases=json.loads(os.environ['NANOCOFOLD_CORE_LEASES'])\n"
-                  + "Path(" + repr(str(record)) + ").write_text(json.dumps({'pid':os.getpid(),'leases':leases,'inodes':[os.fstat(fd).st_ino for fd,_ in leases]}))\n"
+                  + "Path(" + repr(str(record)) + ").write_text(json.dumps({'pid':os.getpid(),'parent':os.getppid(),'leases':leases,'inodes':[os.fstat(fd).st_ino for fd,_ in leases]}))\n"
                   + "sys.stdin.buffer.read(1)\n")
     wrapper_code = ("import sys\nsys.prefix=" + repr(str(owner / ".venv-dev")) + "\n"
                     + "from nanocofold import cli,entrypoint\nfrom nanocofold.utils import shell\n"
@@ -236,18 +236,23 @@ def test_forced_cli_exit_keeps_core_reserved_until_its_real_shell_child_exits(in
         stamp = process_stamp(pid)
         assert stamp and details["leases"]
         assert set(details["inodes"]) == {(owner / ".platform/public-install.lock").stat().st_ino}
+        if sys.platform.startswith("linux"):
+            guardian = details["parent"]
+            guardian_stamp = process_stamp(guardian)
+            assert guardian != wrapper.pid and guardian_stamp
         with pytest.raises(ValueError):
             update(repo, run=lambda *a, **kw: pytest.fail("updated core beside a running shell child"))
         wrapper.kill()  # SIGKILL only the owned CLI wrapper, not the child's session.
         wrapper.wait(timeout=5)
         assert wrapper.returncode == -9
         if sys.platform.startswith("linux"):
-            # Linux's guardian reaps the owned child after the CLI lifeline
-            # closes. Requiring an orphan here contradicts that safety contract.
+            # The Linux guardian holds a second copy of the installation lease
+            # until it finishes reaping. Both processes must exit within budget.
             deadline = time.monotonic() + 8
-            while process_stamp(pid) == stamp and time.monotonic() < deadline:
-                time.sleep(.02)
-            assert process_stamp(pid) != stamp
+            for process, birth in ((pid, stamp), (guardian, guardian_stamp)):
+                while process_stamp(process) == birth and time.monotonic() < deadline:
+                    time.sleep(.02)
+                assert process_stamp(process) != birth
         else:
             assert process_stamp(pid) == stamp
             with pytest.raises(ValueError):

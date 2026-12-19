@@ -35,7 +35,10 @@ def proteins(values, *, historical=False):
     for i, entry in enumerate(values):
         if not isinstance(entry, dict):
             raise ValueError("단백질 입력 형식 오류")
-        sequence = clean_sequence(str(entry.get("sequence", "")))
+        # JSON/YAML false stringifies to FALSE, a plausible five-residue chain.
+        if not isinstance(entry.get("sequence"), str):
+            raise ValueError("서열 이름과 표준 아미노산 20종으로 구성된 서열을 확인하세요.")
+        sequence = clean_sequence(entry["sequence"])
         if not sequence or set(sequence) - AA:
             raise ValueError(f"단백질 {i+1}: 표준 아미노산 20종만 허용합니다. X 등 불명확한 잔기를 해결하세요.")
         start, end, copies = entry.get("start", 1), entry.get("end", len(sequence)), entry.get("copies", 1)
@@ -73,14 +76,15 @@ def validate_settings(settings):
         from .engine_comparison import AVAILABLE_ENGINES
         if "engine" in settings:
             raise ValueError("복합체 비교에는 comparison_engines만 지정하세요. engine과 함께 보낼 수 없습니다.")
-        if (not isinstance(comparison, list) or not comparison or any(e not in AVAILABLE_ENGINES for e in comparison)
+        if (not isinstance(comparison, list) or not comparison or any(not isinstance(e, str) or e not in AVAILABLE_ENGINES for e in comparison)
                 or len(set(comparison)) != len(comparison)):
             raise ValueError("비교 엔진은 중복 없는 colabfold, boltz2, chai1, opendde 목록입니다.")
     engine = settings.get("engine", "boltz2")
-    if comparison is None and engine not in {"boltz2", "chai1", "opendde"}:
+    if comparison is None and (not isinstance(engine, str) or engine not in {"boltz2", "chai1", "opendde"}):
         raise ValueError("엔진은 Boltz-2, Chai-1 또는 선택 OpenDDE Preview입니다.")
     seeds = settings.get("seeds", [42, 123, 2026])
-    if not isinstance(seeds, list) or not 1 <= len(seeds) <= 20 or len(set(seeds)) != len(seeds) or any(type(n) is not int or not 0 <= n < 2**31 for n in seeds):
+    if (not isinstance(seeds, list) or not 1 <= len(seeds) <= 20
+            or any(type(n) is not int or not 0 <= n < 2**31 for n in seeds) or len(set(seeds)) != len(seeds)):
         raise ValueError("seed는 서로 다른 0–2147483647 정수 1–20개입니다.")
     for key, default, lo, hi in (("recycles", 3, 1, 20), ("diffusion_steps", 200, 1, 1000), ("models_per_seed", 1, 1, 5)):
         v = settings.get(key, default)
@@ -109,7 +113,7 @@ def validate_settings(settings):
         result["engine"] = engine
     else:
         source = settings.get("msa_source", "cache")
-        if source not in {"cache", "public_api", "local_mmseqs2"}:
+        if not isinstance(source, str) or source not in {"cache", "public_api", "local_mmseqs2"}:
             raise ValueError("MSA 방식은 cache, public_api, local_mmseqs2입니다. 자동 전환하지 않습니다.")
         consent = settings.get("allow_public_msa_server", False)
         if type(consent) is not bool or source == "public_api" and consent is not True:

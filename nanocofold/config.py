@@ -17,7 +17,34 @@ import yaml
 
 
 class ConfigLoader(yaml.SafeLoader):
-    """Reject duplicate keys rather than silently replacing reviewed settings."""
+    """Reject duplicate keys and bound alias expansion before YAML merges."""
+    def compose_document(self):
+        node = super().compose_document()
+        active = set()
+        seen = set()
+        budget = 100000
+
+        def check(item, depth, repeated=False):
+            nonlocal budget
+            if depth > 64 or id(item) in active:
+                raise ValueError("Recursive or deeply nested YAML configuration")
+            repeated = repeated or id(item) in seen
+            if repeated:
+                budget -= 1 + (len(item.value) if isinstance(item, yaml.ScalarNode) else 0)
+                if budget < 0:
+                    raise ValueError("YAML alias expansion is too large")
+            seen.add(id(item))
+            active.add(id(item))
+            if isinstance(item, yaml.MappingNode):
+                for key, value in item.value:
+                    check(key, depth+1, repeated)
+                    check(value, depth+1, repeated)
+            elif isinstance(item, yaml.SequenceNode):
+                for value in item.value:
+                    check(value, depth+1, repeated)
+            active.remove(id(item))
+        check(node, 0)
+        return node
 
 
 def _unique_mapping(loader, node, deep=False):
@@ -39,7 +66,10 @@ ConfigLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _un
 
 
 def read_config_yaml(content):
-    return yaml.load(content, Loader=ConfigLoader)
+    try:
+        return yaml.load(content, Loader=ConfigLoader)
+    except RecursionError as exc:
+        raise ValueError("YAML configuration is too deeply nested") from exc
 
 
 def read_config_file(path: str | Path):
@@ -208,6 +238,13 @@ def load_config(path: str | Path | None = None, overrides: list[str] | None = No
     return cfg
 
 
+_SCORE_THRESHOLD_BOUNDS = {
+    "ipsae": (0, 1), "ipsae_gray": (0, 1), "iptm": (0, 1),
+    "hotspot_contact_frac": (0, 1), "plddt_interface": (0, 100),
+    "max_clashes": (0, None),
+}
+
+
 def _validate(cfg: dict, *, historical: bool = False) -> None:
     from .utils.tool_args import BOLTZ_MANAGED, CHAI_MANAGED, validate_extra_args, validate_colabfold_extra_args
 
@@ -256,17 +293,16 @@ def _validate(cfg: dict, *, historical: bool = False) -> None:
         if (not isinstance(metric, str) or not metric or isinstance(weight, bool)
                 or not isinstance(weight, (int, float)) or not math.isfinite(weight)):
             raise ValueError("rank.weights는 지표 이름과 유한한 숫자 가중치의 객체여야 합니다.")
-    bounds = {"ipsae": (0, 1), "ipsae_gray": (0, 1), "iptm": (0, 1),
-              "hotspot_contact_frac": (0, 1), "plddt_interface": (0, 100),
-              "max_clashes": (0, None)}
     thresholds = cfg_get(cfg, "score.thresholds", {})
-    for key, (low, high) in bounds.items():
+    for key, (low, high) in _SCORE_THRESHOLD_BOUNDS.items():
         if key not in thresholds:
             continue
         value = thresholds[key]
         if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
                 or value < low or (high is not None and value > high)):
-            raise ValueError(f"score.thresholds.{key} 값의 범위를 확인하세요.")
+            if high is None:
+                raise ValueError(f"score.thresholds.{key}는 {low} 이상이어야 합니다.")
+            raise ValueError(f"score.thresholds.{key} ({low}–{high}) 값의 범위를 확인하세요.")
     if thresholds.get("ipsae_gray", .4) > thresholds.get("ipsae", .6):
         raise ValueError("score.thresholds.ipsae_gray는 ipsae 이하이어야 합니다.")
     for dotted in ("score.contact_cutoff", "score.hbond_cutoff", "score.salt_bridge_cutoff",
@@ -578,7 +614,8 @@ def _validate_scalar_shapes(cfg, *, historical=False):
                         or (type(expected) is int and not float(value).is_integer())):
                     raise ValueError(f"{path}는 유한한 {'정수' if type(expected) is int else '숫자'}여야 합니다.")
                 if (value < 0 and path not in signed and not path.startswith("rank.weights.")
-                        and path not in positive_counts):
+                        and path not in positive_counts
+                        and not (prefix == "score.thresholds" and key in _SCORE_THRESHOLD_BOUNDS)):
                     raise ValueError(f"{path}는 0 이상이어야 합니다.")
             elif not historical and isinstance(expected, str) and value is not None and path != "target.hotspots" and not isinstance(value, str):
                 message = f"{path}는 문자열이어야 합니다."

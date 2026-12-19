@@ -24,7 +24,8 @@ from nanocofold import mature
 import copy
 from nanocofold.platform.batches import BatchManager
 
-VHH='QVQLVESGGGLVQPGESLRLSCAASGSIFGIYAVHWFRMAPGKEREFTAGFGSHGSTNYAASVKGRFTMSRDNAKNTTYLQMNSLKPADTAVYYCHALIKNELGFLDYWGPGTQVTVSS'
+# Artificial alphabet pattern for offline software tests only. No research input.
+VHH = ("ACDEFGHIKLMNPQRSTVWY" * 6)[1:120]
 ROOT=Path(__file__).resolve().parents[1]
 
 

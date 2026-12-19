@@ -60,7 +60,7 @@ test('raw binding-site captions retain provenance and corrupt PAE has a bilingua
  assert.equal(i.value(caption),'Recorded binding-site decision');
  assert.equal(i.value(damageCaption),'The PAE data is damaged and cannot be displayed. Tables and structures remain available.');
  i.setLanguage('ko',{persist:false});assert.equal(i.value(caption),rawCaption);assert.equal(i.value(damageCaption),damaged);
- assert.notEqual(i.value(caption),i.value(i.term('지정 결합 부위 충족')));
+ assert.notEqual(i.value(caption),i.value(i.term('결합 부위 기준 충족')));
  i.setLanguage('en',{persist:false});assert.equal(i.value(caption),'Recorded binding-site decision');
 });
 

@@ -78,8 +78,11 @@ def test_ctrl_c_cleans_actual_owned_descendant_and_protected_process_survives(tm
     script, environment, pid_file = _script(tmp_path)
     controller = tmp_path / "controller.py"
     receipt = tmp_path / "interrupted.json"
-    controller.write_text('''import importlib.util,json,os,sys
+    controller.write_text('''import importlib.util,json,os,signal,sys
 from pathlib import Path
+# An asynchronous shell job can inherit SIG_IGN for SIGINT. Recreate the
+# foreground installer here without changing the test runner or its siblings.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 s=importlib.util.spec_from_file_location("bootstrap",sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
 try:
     m.run_uv_installer(sys.argv[2],dict(os.environ),timeout_seconds=30,grace_seconds=.05)

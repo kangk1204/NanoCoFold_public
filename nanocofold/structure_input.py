@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -10,6 +11,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,8 @@ from Bio.PDB.Residue import Residue
 from Bio.PDB.Structure import Structure
 from Bio.PDB.MMCIF2Dict import MMCIF2Dict
 
+from nanocofold.network_support import (InvalidResponse, UnexpectedHTML, is_html, request_failure,
+                                        transfer, validate_response_length)
 from nanocofold.utils.seq import AA3TO1
 
 RCSB_ASSEMBLY_URL = "https://files.rcsb.org/download/{pdb_id}-assembly{assembly_id}.cif.gz"
@@ -61,12 +65,14 @@ def fetch_pdb_assembly(pdb_id: str, assembly_id: str, output_dir: Path) -> Path:
         with tempfile.NamedTemporaryFile(prefix=f".{destination.name}.", suffix=".tmp", dir=output_dir, delete=False) as tmp:
             tmp_path = Path(tmp.name)
             try:
-                with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
+                with transfer("PDB", "DOWNLOAD", url=url), urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
                     total = 0
                     while True:
                         chunk = response.read(1024 * 1024)
                         if not chunk:
                             break
+                        if total == 0 and is_html(chunk):
+                            raise UnexpectedHTML("RCSB 구조 파일 대신 웹페이지가 반환됐습니다.")
                         total += len(chunk)
                         if total > MAX_DOWNLOAD_BYTES:
                             raise ValueError(
@@ -75,14 +81,16 @@ def fetch_pdb_assembly(pdb_id: str, assembly_id: str, output_dir: Path) -> Path:
                         if time.monotonic() - started > DOWNLOAD_TIMEOUT_SECONDS:
                             raise TimeoutError("RCSB 다운로드 시간이 초과되었습니다. 네트워크 상태나 PDB ID를 확인하세요.")
                         tmp.write(chunk)
-            except urllib.error.HTTPError as exc:
-                raise ValueError(
-                    f"RCSB assembly 파일을 찾지 못했습니다: {normalized_pdb_id} assembly {normalized_assembly_id} "
-                    f"(HTTP {exc.code}). PDB ID와 biological assembly 번호를 확인하세요."
-                ) from exc
-            except urllib.error.URLError as exc:
-                raise ValueError(f"RCSB 다운로드 실패: {exc.reason}. 네트워크 연결을 확인하세요.") from exc
-        _validate_gzip_size(tmp_path, MAX_DECOMPRESSED_BYTES)
+                    validate_response_length(response, total)
+                    tmp.flush()
+                    _validate_gzip_size(tmp_path, MAX_DECOMPRESSED_BYTES)
+            except (OSError, http.client.HTTPException) as exc:
+                failure = request_failure(exc)
+                if failure:
+                    raise ValueError(failure["ko"]) from exc
+                if isinstance(exc, (urllib.error.URLError, http.client.HTTPException)):
+                    raise ValueError("RCSB download failed") from exc
+                raise
         os.replace(tmp_path, destination)
         tmp_path = None
         _write_json_no_overwrite(sidecar, {
@@ -294,8 +302,10 @@ def _validate_gzip_size(path: Path, limit: int) -> None:
                 total += len(chunk)
                 if total > limit:
                     raise ValueError(f"압축 해제된 mmCIF가 너무 큽니다({total} bytes). 다른 assembly인지 확인하세요.")
-    except OSError as exc:
-        raise ValueError("RCSB 응답이 올바른 gzip mmCIF가 아닙니다. PDB ID/assembly 번호를 확인하세요.") from exc
+        if not total:
+            raise InvalidResponse("Empty RCSB archive")
+    except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
+        raise InvalidResponse("Invalid RCSB gzip archive") from exc
 
 
 def _materialize_if_gzip(path: Path, output_dir: Path) -> tuple[Path, Path | None]:
@@ -614,8 +624,11 @@ def enrich_rcsb_metadata(info: dict, pdb_id: str) -> None:
     def fetch(entity_id):
         url = f"https://data.rcsb.org/rest/v1/core/polymer_entity/{pdb_id}/{entity_id}"
         try:
-            with urllib.request.urlopen(url, timeout=8) as response:
+            with transfer("PDB", "LOOKUP", url=url) as event, urllib.request.urlopen(url, timeout=8) as response:
                 raw = response.read(2 * 1024 * 1024 + 1)
+                validate_response_length(response, len(raw))
+                if is_html(raw):
+                    event["error"] = "UNEXPECTED_HTML"
             if len(raw) > 2 * 1024 * 1024:
                 raise ValueError("entity 응답 크기 초과")
             data = json.loads(raw)
@@ -625,8 +638,9 @@ def enrich_rcsb_metadata(info: dict, pdb_id: str) -> None:
                             for item in data.get("rcsb_entity_source_organism", [])
                             if item.get("ncbi_scientific_name") or item.get("scientific_name")})
             return entity_id, "; ".join(names), url, hashlib.sha256(raw).hexdigest(), None
-        except (OSError, ValueError, TypeError, AttributeError) as exc:
-            return entity_id, "", url, None, str(exc)
+        except (OSError, ValueError, TypeError, AttributeError, http.client.HTTPException) as exc:
+            failure = request_failure(exc)
+            return entity_id, "", url, None, failure["ko"] if failure else "RCSB metadata unavailable"
 
     if not entities:
         return

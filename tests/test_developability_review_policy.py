@@ -177,7 +177,7 @@ def test_finalize_records_review_hold_with_strong_structure_scores(cfg, tmp_path
     assert saved.iloc[0]['exclusion_reason'] == 'developability_review_required'
     assert not bool(saved.iloc[0]['final_eligible'])
     assert pd.read_csv(root / '05_final/selected_candidates.csv').empty
-    assert pd.read_csv(root / '05_final/synthesis_plate_list.csv').empty
+    assert not list((root / '05_final').rglob('synthesis_plate_list.*'))
     assert '서열 검토 보류' in (root / 'run_state.json').read_text()
     assert '서열 검토 필요' in (root / 'report.html').read_text()
 

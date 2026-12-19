@@ -132,7 +132,7 @@ def build_bundle(run_root, destination, snapshot_root=None):
     for fmt in ('csv','xlsx','fasta','html','report_zip'):
         try:
             data,_,name=reader.export(fmt)
-            write_bytes(destination/name,data,root=destination)
+            write_bytes(destination/name.removeprefix("MOCK_"),data,root=destination)
             if fmt=='html':html_issues=set(reader.issues)
         except (OSError,ValueError,KeyError) as exc:
             issue=f'{fmt} 내보내기: {public_error(exc, stage="export")}'
@@ -143,7 +143,7 @@ def build_bundle(run_root, destination, snapshot_root=None):
         # Do not leave an earlier HTML claiming complete while the index is partial.
         try:
             data,_,name=reader.export('html')
-            write_bytes(destination/name,data,root=destination)
+            write_bytes(destination/name.removeprefix("MOCK_"),data,root=destination)
         except (OSError,ValueError,KeyError) as exc:
             (destination/'report_offline.html').unlink(missing_ok=True)
             issue=f'html 최종 상태 갱신: {public_error(exc, stage="export")}'
@@ -178,6 +178,9 @@ def build_bundle(run_root, destination, snapshot_root=None):
     omitted=[]
     with atomic_writer(destination/'results.zip',root=destination) as output:
         with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED) as archive:
+            if summary.get('mock'):
+                from ..utils.mock_exports import MOCK_NOTICE
+                archive.writestr('MOCK_README.txt', MOCK_NOTICE.encode())
             for p in run_root.rglob('*'):
                 if not p.is_file() or p.is_symlink() or p.name=='.run.lock':continue
                 name='original/'+str(p.relative_to(run_root))

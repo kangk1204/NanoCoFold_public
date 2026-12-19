@@ -77,7 +77,7 @@ def test_english_browser_korean_toggle_persistence_and_input_integrity(supplied_
         page.reload(); expect(page.locator('html')).to_have_attribute('lang', 'ko')
         expect(page.locator('body')).to_have_attribute('data-startup', 'ready')
         assert errors == [] and submitted == []
-        page.goto(url + '?lang=en'); expect(page.locator('html')).to_have_attribute('lang', 'en')
+        page.goto(url.replace('/#access=', '/?lang=en#access=')); expect(page.locator('html')).to_have_attribute('lang', 'en')
         browser.close()
 
 

@@ -413,10 +413,11 @@ def write_outputs(cfg: dict, root: Path, definition: dict, candidates: pd.DataFr
         "candidate_columns": list(candidates.columns), "definition": definition, "status": run_status,
         "comparison_provenance_fingerprint": comparison_fingerprint})
     _save(root / "06_specificity" / "status.json", status)
-    _save_csv(frame.drop(columns=["artifacts"], errors="ignore"), root / "06_specificity" / "observations.csv")
-    _save_csv(summary, root / "03_score" / "scored_candidates.csv")
-    _save_csv(summary, root / "06_specificity" / "comparison.csv")
-    _save_csv(selected, root / "05_final" / "selected_candidates.csv")
+    from .utils.mock_exports import MOCK_MARKER, marked_frame
+    _save_csv(marked_frame(cfg, frame.drop(columns=["artifacts"], errors="ignore")), root / "06_specificity" / "observations.csv")
+    _save_csv(marked_frame(cfg, summary), root / "03_score" / "scored_candidates.csv")
+    _save_csv(marked_frame(cfg, summary), root / "06_specificity" / "comparison.csv")
+    _save_csv(marked_frame(cfg, selected), root / "05_final" / "selected_candidates.csv")
     assessment_config = {"score": {"thresholds": copy.deepcopy(cfg_get(cfg, "score.thresholds", {}))},
                          "rank": {"max_dev_severe": cfg_get(cfg, "rank.max_dev_severe", 1)},
                          "specificity": {"final_n": cfg_get(cfg, "specificity.final_n", 24)}}
@@ -454,7 +455,9 @@ def write_outputs(cfg: dict, root: Path, definition: dict, candidates: pd.DataFr
     }
     assessment["fingerprint"] = _key(assessment)
     _save(root / "06_specificity" / "assessment.json", assessment)
-    seq.write_fasta(dict(zip(selected.design_id, selected.sequence)), root / "05_final" / "selected_candidates.fasta")
+    suffix = f" {MOCK_MARKER}" if cfg_get(cfg, "run.mock") else ""
+    seq.write_fasta({f"{key}{suffix}": value for key, value in zip(selected.design_id, selected.sequence)},
+                    root / "05_final" / "selected_candidates.fasta")
     synthesis = handoff.write_synthesis_sheet(selected, cfg, root / "05_final")
     warnings = ["계산 결과는 실험 우선순위입니다. 낮은 전장형 점수는 비결합 증거가 아닙니다.",
                 "ipSAE 차이를 KD, 결합 확률 또는 선택성 배수로 해석하지 마세요.",

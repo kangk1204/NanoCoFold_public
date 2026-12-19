@@ -23,6 +23,7 @@ from uuid import uuid4
 from pathlib import Path
 from collections import OrderedDict
 
+from .network_support import is_html, request_failure, transfer
 from .startup_limits import READINESS_TIMEOUT_SECONDS as OFFLINE_IMPORT_TIMEOUT
 
 # A malformed, lengthless response must not grow without bound. Released
@@ -189,7 +190,7 @@ def _download(asset, destination, *, reuse_paths=()):
             if original_url.scheme != "https" and not local_http:
                 raise ValueError("모델 다운로드는 HTTPS URL만 허용합니다(로컬 시험 서버 예외).")
             request = urllib.request.Request(asset["url"], headers=headers)
-            with urllib.request.urlopen(request, timeout=60) as response:
+            with transfer("MODEL", "DOWNLOAD", url=asset["url"]) as event, urllib.request.urlopen(request, timeout=60) as response:
                 final_url = urlsplit(response.geturl()) if hasattr(response, "geturl") else original_url
                 if original_url.scheme == "https" and final_url.scheme != "https":
                     raise ValueError("모델 다운로드 HTTPS 리다이렉트가 암호화되지 않은 URL로 변경됐습니다.")
@@ -224,6 +225,8 @@ def _download(asset, destination, *, reuse_paths=()):
                             raise
                         if not chunk:
                             break
+                        if received == 0 and is_html(chunk):
+                            event["error"] = "UNEXPECTED_HTML"
                         if received + len(chunk) > maximum_size:
                             raise ValueError("다운로드가 고정한 모델 크기를 넘겼습니다. 저장한 부분 파일을 보존했습니다.")
                         stream.write(chunk)
@@ -248,6 +251,10 @@ def _download(asset, destination, *, reuse_paths=()):
             print(f"[다운로드 완료·해시 확인] {destination.name}", flush=True)
             return
         except (OSError, urllib.error.URLError, http.client.HTTPException) as exc:
+            failure = request_failure(exc)
+            if failure and (failure["code"].startswith("TLS_") or failure["code"] in {"HTTP_407", "PROXY"}):
+                raise RuntimeError(f"모델 다운로드 실패 · {failure['code']} · {failure['ko']}") from None
+            reason = failure["code"] if failure else type(exc).__name__
             if isinstance(exc, urllib.error.HTTPError) and exc.code == 416 and offset and not restarted and attempt < 4:
                 _reject_partial(partial, "http_416")
                 restarted = True
@@ -259,10 +266,10 @@ def _download(asset, destination, *, reuse_paths=()):
                     {errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ECONNABORTED, errno.ETIMEDOUT}):
                 raise
             if attempt == 4:
-                raise RuntimeError(f"모델 다운로드가 4회 실패했습니다: {destination.name} ({exc}). "
+                raise RuntimeError(f"모델 다운로드가 4회 실패했습니다: {destination.name} ({reason}). "
                                    f"저장된 파일: {partial}. 같은 명령을 다시 실행하면 이어받습니다.") from exc
             delay = min(2 ** attempt, 8)
-            print(f"[다운로드 재시도] {destination.name}: {exc} · {delay}초 후 재시도 · 저장된 파일 유지", flush=True)
+            print(f"[다운로드 재시도] {destination.name}: {reason} · {delay}초 후 재시도 · 저장된 파일 유지", flush=True)
             time.sleep(delay)
 
 

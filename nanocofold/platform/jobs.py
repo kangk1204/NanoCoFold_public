@@ -25,13 +25,48 @@ ACTIVE = {"queued", "running", "cancelling"}
 PROFILES = set(INSTALL_PROFILES)
 
 
-# Only the short environment receipt can expire in the queue. Never time out
-# an analysis, its worker, or a diagnostic that has already started here.
+# Waiting and running are separate clocks for short environment receipts.
+# Neither limit applies to analyses or full input diagnostics.
 ENVIRONMENT_WAIT_LIMIT = 600
+ENVIRONMENT_RUN_LIMIT = 600
+SUPERVISOR_STALE_SECONDS = 60
+ENVIRONMENT_TIMEOUT_ERROR = "환경 확인 실행이 10분을 초과했습니다. 실행 로그를 확인하고 환경 확인을 다시 시작하세요."
+MSA_REVOKED_ERROR = "공용 MSA 전송 동의가 해제되어 있습니다. 환경·설치에서 다시 동의하거나 MSA 준비 방식을 캐시·로컬 검색으로 바꿔 입력을 다시 검토하세요."
+
+
+def public_msa_enabled(config):
+    return not config.get("run", {}).get("mock") and any(
+        config.get(section, {}).get("allow_public_msa_server")
+        for section in ("screen", "structure", "complex")
+    )
+
+
+def _msa_revoked(connection, researcher=None):
+    # A cloud submission has no researcher account. Explicit local revocation
+    # applies to the installation, including cloud jobs. Absent rows retain
+    # the requirement for explicit opt-in in the reviewed input itself.
+    owner = "user:" + researcher if researcher else "local"
+    return connection.execute(
+        "SELECT 1 FROM msa_consent WHERE owner IN ('local',?) AND allowed=0", (owner,)
+    ).fetchone() is not None
+
+
+def _run_expired(job, now):
+    return (_environment_check(job) and job.get("started") is not None
+            and now - job["started"] >= ENVIRONMENT_RUN_LIMIT)
 
 
 def _environment_check(job):
     return job["kind"] == "diagnostics" and job.get("environment_only") is True
+
+
+def _end_gpu_wait(job, now):
+    """Close the live wait without losing its duration or last recorded reason."""
+    job["waiting_for"] = None
+    job.pop("gpu_measurement_failed_at", None)
+    since = job.pop("gpu_wait_since", None)
+    if since is not None:
+        job["gpu_wait_seconds"] = (job.get("gpu_wait_seconds") or 0) + max(0, now - since)
 
 
 def cancellation_snapshot(job):
@@ -246,6 +281,7 @@ class JobStore:
             connection.execute("CREATE INDEX IF NOT EXISTS lab_usage_time ON lab_usage(submitted DESC,request_id DESC)")
             connection.execute("CREATE INDEX IF NOT EXISTS lab_usage_owner_time ON lab_usage(researcher,submitted DESC,request_id DESC)")
             connection.execute("CREATE INDEX IF NOT EXISTS lab_usage_result ON lab_usage(result_id,researcher)")
+            connection.execute("CREATE TABLE IF NOT EXISTS msa_consent (owner TEXT PRIMARY KEY, allowed INTEGER NOT NULL, updated REAL NOT NULL)")
             connection.execute("CREATE TABLE IF NOT EXISTS submission_links (id TEXT PRIMARY KEY,submission_hash TEXT NOT NULL,job_id TEXT NOT NULL)")
             connection.execute("""CREATE TABLE IF NOT EXISTS job_processes (
                 job_id TEXT NOT NULL, pid INTEGER NOT NULL, stamp TEXT NOT NULL,
@@ -269,6 +305,12 @@ class JobStore:
             raise
         finally:
             connection.close()
+
+    def require_msa_consent(self, config, researcher=None):
+        if public_msa_enabled(config):
+            with self.connect() as db:
+                if _msa_revoked(db, researcher):
+                    raise ValueError(MSA_REVOKED_ERROR)
 
     def count(self) -> int:
         """Heartbeat statistics must not parse/reconcile every result directory."""
@@ -412,7 +454,10 @@ class JobStore:
                 return job
             if expected_history_length is not None and len(job.get("history", [])) != expected_history_length:
                 return job
+            leaving_queue = job["state"] == "queued" and changes.get("state") in TERMINAL
             job.update(changes, updated=time.time())
+            if leaving_queue:
+                _end_gpu_wait(job, job.get("finished") or job["updated"])
             connection.execute("UPDATE jobs SET state=?,updated=?,payload=?,needs_cleanup=? WHERE id=?",
                                (job["state"], job["updated"], json.dumps(job), int(bool(job.get("descendants"))), identifier))
         return job
@@ -438,7 +483,8 @@ class JobStore:
                 return job
             if expected_history_length is not None and len(job.get("history", [])) != expected_history_length:
                 return job
-            if any(process_stamp(pid) == stamp for pid, stamp in self.registered_processes(identifier, connection)):
+            registered = self.registered_processes(identifier, connection)
+            if any(process_stamp(pid) == stamp for pid, stamp in registered):
                 return job  # Never publish terminal state before owned-command cleanup.
             if job["state"] == "cancelling":
                 if (job.get("pid") and job.get("process_stamp")
@@ -456,11 +502,25 @@ class JobStore:
                     state = "budget_exhausted" if job.get("budget_exceeded") else "cancelled"
                     changes.update(exit_code=130, can_resume=job["kind"] == "analysis",
                                    error="실행 시간 한도에 도달했습니다." if state == "budget_exhausted" else "사용자가 작업을 취소했습니다.")
+            # A delayed supervisor must not let an overdue receipt become valid
+            # if the worker races its next tick. Preserve earlier user cancels.
+            timed_out = _environment_check(job) and (
+                job.get("environment_timeout") or
+                (job["state"] == "running" and state == "complete" and _run_expired(job, time.time()))
+            )
+            if timed_out:
+                state = "failed"
+                changes.update(exit_code=124, can_resume=False, error=ENVIRONMENT_TIMEOUT_ERROR,
+                               environment_timeout=True)
+            if registered:
+                # A guard can exit after the supervisor's final cleanup pass.
+                # BEGIN IMMEDIATE keeps new registrations out until commit.
+                connection.execute("DELETE FROM job_processes WHERE job_id=?", (identifier,))
             if job.get("kind") == "analysis" and job.get("run_dir") and not job.get("reused_result_id"):
                 # Commit recovery intent with the terminal state. SIGKILL during
                 # subsequent artifact hashing cannot lose the result from the index.
                 changes["catalog_pending"] = Path(job["run_dir"]).is_dir()
-            job.update(changes, state=state, phase=state, updated=time.time())
+            job.update(changes, state=state, phase="environment_timeout" if timed_out else state, updated=time.time())
             connection.execute("UPDATE jobs SET state=?,updated=?,payload=?,needs_cleanup=? WHERE id=?",
                                (state, job["updated"], json.dumps(job), int(bool(job.get("descendants"))), identifier))
         return job
@@ -544,6 +604,16 @@ class JobManager:
         self.catalog_retry_after = {}
         self.next_vhh_backfill = 0.0
         self.gpu_retry = {}
+
+    def supervisor_status(self):
+        # Only the elected supervisor writes this marker after successful ticks.
+        # A standby HTTP server can report the same health without owning the lock.
+        try:
+            last = (self.store.root / "supervisor.heartbeat").stat().st_mtime
+        except OSError:
+            last = None
+        return {"healthy": last is not None and 0 <= time.time() - last < SUPERVISOR_STALE_SECONDS,
+                "last_tick": last, "stale_after_seconds": SUPERVISOR_STALE_SECONDS}
 
     def start(self):
         if self.thread and self.thread.is_alive():
@@ -646,7 +716,9 @@ class JobManager:
             scope = environment_scope(self.workspace, cfg, gpu=gpu)
             if payload.get("join_pending") is True:
                 for pending in self.store.list(states={"queued", "running"}, kind="diagnostics"):
-                    if (_environment_check(pending) and pending.get("researcher") == payload.get("researcher")
+                    if (_environment_check(pending) and not _run_expired(pending, time.time())
+                            and not (pending["state"] == "queued" and self._check_timeout(pending, time.time(), None))
+                            and pending.get("researcher") == payload.get("researcher")
                             and pending.get("mock") == bool(cfg["run"].get("mock"))
                             and pending.get("mode") == cfg["run"]["mode"]
                             and pending.get("environment_scope") == scope):
@@ -682,6 +754,7 @@ class JobManager:
                "mode": cfg["run"]["mode"], "mock": bool(cfg["run"].get("mock")), "gpu": gpu,
                "run_dir": str(run_dir) if run_dir else None, "config_path": str(config_path),
                "log_path": str(folder / "worker.log"), "result_id": None,
+               "public_msa_enabled": public_msa_enabled(cfg),
                "budget_seconds": budget, "elapsed_seconds": 0, "phase": "queued", "progress": {"completed": 0, "total": None},
                "pid": None, "process_stamp": None, "pgid": None, "started": None, "finished": None,
                "error": None, "can_resume": False, "history": [], "resume": False,
@@ -773,6 +846,10 @@ class JobManager:
                 current["budget_seconds"] = current.get("elapsed_seconds", 0) + additional_budget_seconds
                 previous["budget_extension"]["budget_seconds"] = current["budget_seconds"]
             history = current.get("history", []) + [previous]
+            # Also reset pre-upgrade rows. A transient read error in a previous
+            # attempt must not consume this attempt's 120-second retry window.
+            for field in ("waiting_for", "gpu_reading", "gpu_measurement_failed_at", "gpu_wait_since", "gpu_lock"):
+                current.pop(field, None)
             current.update(state="queued", resume=Path(current["run_dir"]).exists(), started=None, finished=None,
                            pid=None, pgid=None, process_stamp=None, error=None, history=history, can_resume=False,
                            budget_exceeded=False, catalog_pending=False, cancel_requested=False, updated=time.time())
@@ -834,6 +911,7 @@ class JobManager:
                            cancel_requested=True,
                            can_resume=job["kind"] == "analysis",
                            catalog_pending=bool(job.get("run_dir") and Path(job["run_dir"]).is_dir()))
+                _end_gpu_wait(job, job["finished"])
             elif job["state"] in {"running", "cancelling"}:
                 job.update(state="cancelling", phase="cancelling", cancel_requested=True)
             else:
@@ -881,6 +959,7 @@ class JobManager:
                     job.update(state="cancelled", phase="cancelled", finished=now, cancel_requested=True,
                                can_resume=job["kind"] == "analysis",
                                catalog_pending=bool(job.get("run_dir") and Path(job["run_dir"]).is_dir()))
+                    _end_gpu_wait(job, now)
                 else:
                     job.update(state="cancelling", phase="cancelling", cancel_requested=True)
                 job["updated"] = now
@@ -950,7 +1029,10 @@ class JobManager:
             return None
         since = job.get("gpu_wait_since")
         elapsed = (job.get("gpu_wait_seconds") or 0) + (max(0, now - since) if since is not None else 0)
-        if elapsed < ENVIRONMENT_WAIT_LIMIT:
+        # A restart can delay even the first poll. Bound queue age separately
+        # so time without a scheduler is never counted as measured GPU contention.
+        age = now - job["created"] if job.get("created") is not None else 0
+        if max(age, elapsed) < ENVIRONMENT_WAIT_LIMIT:
             return None
         return dict(state="failed", phase="gpu_wait_timeout", waiting_for=None,
                     gpu_reading=reading, gpu_wait_since=None, gpu_wait_seconds=elapsed,
@@ -1074,11 +1156,20 @@ class JobManager:
                     connection.execute("UPDATE jobs SET state='failed',updated=?,payload=? WHERE id=?",
                                        (now, json.dumps(current), current["id"]))
                     return False
+                # Serialize the launch decision with a concurrent revocation.
+                # Pre-upgrade jobs lack this flag; also check the actual config
+                # again in the detached worker before any CLI entrypoint.
+                if current.get("public_msa_enabled") and _msa_revoked(connection, current.get("researcher")):
+                    _end_gpu_wait(current, now)
+                    current.update(state="failed", phase="msa_consent", updated=now, finished=now,
+                                   error=MSA_REVOKED_ERROR, can_resume=current["kind"] == "analysis")
+                    connection.execute("UPDATE jobs SET state='failed',updated=?,payload=? WHERE id=?",
+                                       (now, json.dumps(current), current["id"]))
+                    return False
                 current.update(state="running", phase="starting", started=now, finished=None, updated=now,
                                waiting_for=None, gpu_reading=reading, gpu_lock={"path": str(path), "device": identity.st_dev,
                                                          "inode": identity.st_ino, "scope": "user_host"})
-                if current.get("gpu_wait_since") is not None:
-                    current["gpu_wait_seconds"] = (current.get("gpu_wait_seconds") or 0) + max(0, current["started"] - current.pop("gpu_wait_since"))
+                _end_gpu_wait(current, now)
                 if reading is not None:
                     # The primary shared lock uses the NVIDIA UUID, even when the user selected its index.
                     current["gpu_lock"]["path"] = str(path.parent / ("gpu-" + reading["uuid"] + ".lock"))
@@ -1093,7 +1184,7 @@ class JobManager:
             bootstrap = "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module(sys.argv.pop(1),run_name='__main__',alter_sys=True)"
             environment["NANOCOFOLD_ROOT"] = str(self.workspace)
             environment["PYTHONUNBUFFERED"] = "1"
-            environment["CUDA_VISIBLE_DEVICES"] = job["gpu"]
+            environment["CUDA_VISIBLE_DEVICES"] = reading["uuid"] if reading else job["gpu"]
             environment["NANOCOFOLD_GPU_LOCK_FD"] = str(lock.fileno())
             inherited = tuple(handle.fileno() for handle in handles)
             if len(handles) > 1:
@@ -1182,8 +1273,7 @@ class JobManager:
         latest = self.store.get(identifier)
         state = "budget_exhausted" if latest.get("budget_exceeded") else "cancelled"
         now = time.time()
-        previous_elapsed = latest.get("history", [])[-1].get("elapsed_seconds", 0) if latest.get("history") else 0
-        elapsed = previous_elapsed + now - (latest.get("started") or now)
+        elapsed = latest.get("elapsed_seconds", 0)
         terminal = self.store.finish(identifier, state=state, expected_attempt=(job.get("pid"), job.get("process_stamp")), finished=now, elapsed_seconds=elapsed,
                                      can_resume=job["kind"] == "analysis")
         write_platform_status(terminal)
@@ -1236,8 +1326,9 @@ class JobManager:
                     if current.get("budget_exceeded"):
                         state = "budget_exhausted"
                     now = time.time()
-                    previous_elapsed = current.get("history", [])[-1].get("elapsed_seconds", 0) if current.get("history") else 0
-                    elapsed = previous_elapsed + now - (current.get("started") or now)
+                    # Recovery time is not evidence of time spent computing.
+                    # Use the last confirmed cumulative worker/supervisor reading.
+                    elapsed = current.get("elapsed_seconds", 0)
                     terminal = self.store.finish(identifier, state=state, expected_attempt=(job.get("pid"), job.get("process_stamp")), finished=now, elapsed_seconds=elapsed,
                                                  error="실행 프로세스가 종료되었습니다. 기록된 완료 단계만 재개할 수 있습니다.", can_resume=job["kind"] == "analysis")
                     write_platform_status(terminal)
@@ -1250,9 +1341,17 @@ class JobManager:
             elapsed = previous_elapsed + time.time() - (job["started"] or time.time())
             observed = descendants(job["pid"])
             self.observed_descendants[identifier] = observed
-            if job.get("budget_seconds") and elapsed >= job["budget_seconds"]:
+            if _run_expired(job, time.time()) and job["state"] == "running":
                 attempt = (job.get("pid"), job.get("process_stamp"))
-                job = self.store.update(identifier, expected_states={"running"}, expected_attempt=attempt, state="cancelling", phase="budget_exhausted", budget_exceeded=True)
+                job = self.store.update(identifier, expected_states={"running"}, expected_attempt=attempt,
+                                        state="cancelling", phase="environment_timeout",
+                                        environment_timeout=True, elapsed_seconds=elapsed,
+                                        error=ENVIRONMENT_TIMEOUT_ERROR)
+                if (job.get("pid"), job.get("process_stamp")) != attempt:
+                    continue
+            elif job.get("budget_seconds") and elapsed >= job["budget_seconds"]:
+                attempt = (job.get("pid"), job.get("process_stamp"))
+                job = self.store.update(identifier, expected_states={"running"}, expected_attempt=attempt, state="cancelling", phase="budget_exhausted", budget_exceeded=True, elapsed_seconds=elapsed)
                 if (job.get("pid"), job.get("process_stamp")) != attempt:
                     continue
             if job["state"] == "cancelling":
@@ -1269,6 +1368,7 @@ class JobManager:
         exclusive = {job["gpu"] for job in jobs if job["state"] in {"running","cancelling"} and not is_shared_analysis(job)}
         occupied = {job["gpu"] for job in jobs if job["kind"] in {"analysis", "diagnostics"} and job["state"] in {"running", "cancelling"}}
         cpu_kinds = {job["kind"] for job in jobs if job["kind"] != "analysis" and job["state"] in {"running", "cancelling"}}
+        admitted = set()
         for job in reversed(jobs):
             if job["state"] != "queued":
                 continue
@@ -1292,8 +1392,16 @@ class JobManager:
                 continue
             if job["kind"] != "analysis" and job["kind"] in cpu_kinds:
                 continue
+            # Stagger starts so a large card cannot admit an entire backlog
+            # in one pass. The next tick takes a fresh NVIDIA snapshot.
+            if is_shared_analysis(job) and job["gpu"] in admitted:
+                self._gpu_wait(job, {"reason": "admission"})
+                continue
             if not self._spawn(job):
                 continue
+            if is_shared_analysis(job):
+                admission = self.store.get(job["id"]).get("gpu_reading") or {}
+                admitted.update((job["gpu"], admission.get("uuid"), admission.get("index")))
             if job["kind"] in {"analysis", "diagnostics"}:
                 if job["kind"] == "diagnostics":
                     cpu_kinds.add("diagnostics")
@@ -1437,10 +1545,19 @@ class JobManager:
         else:
             self.lockfile.close()
             return
+        next_heartbeat = 0.0
         try:
             while not self.stop_event.is_set():
                 try:
                     self._tick()
+                    if time.monotonic() >= next_heartbeat:
+                        marker = self.store.root / "supervisor.heartbeat"
+                        fd = os.open(marker, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+                        try:
+                            os.utime(fd)
+                        finally:
+                            os.close(fd)
+                        next_heartbeat = time.monotonic() + 5
                 except Exception as exc:
                     print(f"[platform queue] {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
                 self.stop_event.wait(self.interval)

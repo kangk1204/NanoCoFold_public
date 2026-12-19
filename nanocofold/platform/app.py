@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.background import BackgroundTask
 
+from .. import __version__, network_support
 from ..config import ASSET_ROOT, _deep_merge, cfg_get, exploration_config, read_config_yaml
 from .inputs import InputManager, normalized_config
 from .jobs import JobManager
@@ -81,6 +82,18 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
     from .lab import LabAccounts
     lab = LabAccounts(workspace)
     token = secrets.token_urlsafe(32)
+    start_key = secrets.token_urlsafe(32)
+    personal_cookie = lab.cookie + "_personal"
+    browser_cookie = lab.cookie + "_consent"
+    session_proof = secrets.token_urlsafe(32)
+    build = hashlib.sha256()
+    package = Path(__file__).resolve().parents[1]
+    for source in sorted([*package.rglob("*.py"), *(package/"templates").rglob("*")]):
+        if not source.is_file() or "__pycache__" in source.parts:
+            continue
+        build.update(source.relative_to(package).as_posix().encode())
+        build.update(hashlib.sha256(source.read_bytes()).digest())
+    build_id = build.hexdigest()[:12]
     password_notice = secrets.token_urlsafe(24)  # One-time browser notice; never used for authentication.
     notice_cookie = lab.cookie + "_changed"
     login_gate = asyncio.Lock()
@@ -149,12 +162,15 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
 
     app = FastAPI(title="NanoCoFold", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(GZipMiddleware, minimum_size=1024)
+    app.state.start_key = start_key
     app.state.workspace, app.state.jobs, app.state.inputs, app.state.token = workspace, manager, inputs, token
 
     @app.middleware("http")
     async def local_gate(request: Request, call_next):
         def secure(response):
             response.headers["Cache-Control"] = "no-store"
+            if request.url.path == "/" or request.url.path.startswith("/personal/"):
+                response.headers["Cache-Control"] = "private, no-store"
             response.headers["X-Content-Type-Options"] = "nosniff"
             response.headers.setdefault("Referrer-Policy", "no-referrer")
             response.headers["Content-Security-Policy"] = ("default-src 'self'; script-src 'self' 'unsafe-inline'; "
@@ -223,6 +239,9 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
     async def value_error(_request, exc):
         from .errors import public_error
         import logging
+        failure = network_support.request_failure(exc)
+        if failure:
+            return JSONResponse({"error": failure["ko"], "network": failure}, status_code=400)
         logging.getLogger(__name__).warning("input error: %s", exc)
         stage = "input" if _request.url.path.startswith("/api/inputs") else "operation"
         return JSONResponse({"error": public_error(exc, stage=stage)}, status_code=400)
@@ -239,6 +258,9 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
     @app.exception_handler(sqlite3.OperationalError)
     async def storage_error(request, exc):
         import logging
+        failure = network_support.request_failure(exc)
+        if failure:
+            return JSONResponse({"error": failure["ko"], "network": failure}, status_code=502)
         logging.getLogger(__name__).error("storage error during %s: %s", request.url.path, exc)
         database_code = getattr(exc, "sqlite_errorcode", 0) & 255
         database_message = str(exc).lower() if isinstance(exc, sqlite3.OperationalError) else ""
@@ -299,6 +321,12 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
             if isinstance(value, list):
                 for item in value: visit(item)
             elif isinstance(value,dict):
+                for key, args in value.items():
+                    if str(key).endswith("extra_args") and isinstance(args, list):
+                        for arg in args:
+                            flag = str(arg).lower().split("=",1)[0].replace("_","-").lstrip("+-")
+                            if any(word in flag for word in ("checkpoint", "ckpt", "weights", "model-path")):
+                                raise HTTPException(403,"Model paths are managed by the administrator.")
                 if value.get("config_path"):
                     path = contained(workspace,value["config_path"])
                     if not path.is_relative_to(personal):
@@ -398,6 +426,13 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
         owner = "user:" + request.state.researcher if request.state.researcher else "local"
         with manager.store.connect() as db:
             row = db.execute("SELECT allowed FROM msa_consent WHERE owner=?", (owner,)).fetchone()
+            if owner == "local" and row and row[0]:
+                grant = request.cookies.get(browser_cookie, "")
+                if not grant:
+                    return False
+                row = db.execute("SELECT allowed FROM msa_consent WHERE owner=?",
+                                 ("browser:" + hashlib.sha256(grant.encode()).hexdigest(),)).fetchone()
+                return bool(row and row[0])
         return bool(row[0]) if row else None
 
     @contextlib.contextmanager
@@ -423,7 +458,7 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
 
     @app.get("/api/msa-consent")
     def msa_consent_read(request: Request):
-        return {"allowed": saved_msa_consent(request) is True, "scope": "account" if request.state.researcher else "installation"}
+        return {"allowed": saved_msa_consent(request) is True, "scope": "account" if request.state.researcher else "browser"}
 
     @app.post("/api/msa-consent")
     async def msa_consent_save(request: Request):
@@ -431,19 +466,35 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
         if set(value) != {"allowed"} or type(value["allowed"]) is not bool:
             raise ValueError("MSA 전송 동의는 true/false로 지정하세요.")
         owner = "user:" + request.state.researcher if request.state.researcher else "local"
+        grant = secrets.token_urlsafe(32)
         def save_checked():
             with msa_consent_lock(request):
                 with manager.store.connect() as db:
                     db.execute("INSERT INTO msa_consent VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET allowed=excluded.allowed,updated=excluded.updated", (owner, int(value["allowed"]), time.time()))
-                return msa_consent_read(request)
-        return await asyncio.to_thread(save_checked)
+                    if owner == "local":
+                        if value["allowed"]:
+                            db.execute("INSERT INTO msa_consent VALUES(?,?,?)",
+                                       ("browser:" + hashlib.sha256(grant.encode()).hexdigest(), 1, time.time()))
+                        else:
+                            db.execute("DELETE FROM msa_consent WHERE owner LIKE 'browser:%'")
+        await asyncio.to_thread(save_checked)
+        response = JSONResponse({"allowed":value["allowed"],"scope":"browser" if owner=="local" else "account"})
+        if owner == "local":
+            response.set_cookie(browser_cookie, grant if value["allowed"] else "", httponly=True,
+                                samesite="strict", max_age=31536000 if value["allowed"] else 0)
+        return response
 
     @app.get("/api/draft")
     async def draft_read(request: Request):
         path = draft_path(request)
         if path.is_symlink():
             raise ValueError("초안 파일은 심볼릭 링크일 수 없습니다.")
-        return json.loads(path.read_text()) if path.exists() else {"version": 1, "fields": {}}
+        draft = json.loads(path.read_text()) if path.exists() else {"version": 1, "fields": {}}
+        if not isinstance(draft, dict) or not isinstance(draft.get("fields"), dict):
+            return {"version": 1, "fields": {}}
+        draft["fields"].pop("mock", None)
+        draft["fields"].pop("novice-consent", None)
+        return draft
 
     @app.post("/api/draft")
     async def draft_save(request: Request):
@@ -454,6 +505,8 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
         path = draft_path(request)
         if path.is_symlink():
             raise ValueError("초안 파일은 심볼릭 링크일 수 없습니다.")
+        value["fields"].pop("mock", None)
+        value["fields"].pop("novice-consent", None)
         await asyncio.to_thread(write_json, path, value)
         return {"saved": True, "version": 1}
 
@@ -713,8 +766,32 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
         response.delete_cookie(lab.cookie, httponly=True, samesite="strict")
         return response
 
+    @app.post("/personal/open")
+    def personal_open(request: Request):
+        supplied = request.headers.get("x-start-key", "")
+        if lab.enabled or not secrets.compare_digest(supplied.encode(), start_key.encode()):
+            raise HTTPException(403, "Open the current link from the server terminal.")
+        response = Response(status_code=204)
+        response.set_cookie(personal_cookie, session_proof, httponly=True, samesite="strict")
+        return response
+
     @app.get("/")
     def index(request: Request):
+        # The link fragment is never sent in the HTTP request URL.
+        if not lab.enabled and not secrets.compare_digest(
+                request.cookies.get(personal_cookie, "").encode(), session_proof.encode()):
+            return HTMLResponse("""<!doctype html><html lang="ko"><meta charset="UTF-8">
+<title>NanoCoFold</title><h1>NanoCoFold</h1>
+<p>서버 터미널에 표시된 전체 주소를 열어 주세요. 주소는 공유하지 마세요.</p>
+<p>Open the full private link printed in the server terminal.</p>
+<script>
+const key = new URLSearchParams(location.hash.slice(1)).get('access');
+if (key) {
+  history.replaceState(null,'',location.pathname+location.search);
+  fetch('/personal/open',{method:'POST',headers:{'X-Start-Key':key}})
+    .then(r=>{if(r.ok) location.reload()}).catch(()=>{});
+}
+</script></html>""")
         template = Path(__file__).resolve().parents[1] / "templates/platform.html"
         if template.exists():
             document = template.read_text().replace("__TOKEN__", request.state.api_token).replace("__WORKSPACE__", str(workspace))
@@ -724,12 +801,12 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
 
     @app.get("/assets/{filename}")
     def asset(filename: str):
-        if filename not in {"structure_assessment.js", "comparison-workbook.js", "structure_comparison.js", "3dmol-min.js", "plotly.min.js", "molstar.js", "molstar.css", "input-molstar.js", "result-molstar.js", "metric-guide.js", "platform.js", "platform-i18n.js", "platform.css"}:
+        if filename not in {"network-support.js", "structure_assessment.js", "comparison-workbook.js", "structure_comparison.js", "3dmol-min.js", "plotly.min.js", "molstar.js", "molstar.css", "input-molstar.js", "result-molstar.js", "metric-guide.js", "platform.js", "platform-i18n.js", "platform.css"}:
             raise FileNotFoundError("없는 자산입니다.")
         # App code and workspace copies can come from different releases.
         # Always serve this installed release's JS/CSS with its HTML template.
         template_assets = Path(__file__).resolve().parents[1] / "templates"
-        if filename in {"structure_assessment.js", "comparison-workbook.js", "structure_comparison.js", "metric-guide.js", "platform.js", "platform-i18n.js", "platform.css", "input-molstar.js", "result-molstar.js"}:
+        if filename in {"network-support.js", "structure_assessment.js", "comparison-workbook.js", "structure_comparison.js", "metric-guide.js", "platform.js", "platform-i18n.js", "platform.css", "input-molstar.js", "result-molstar.js"}:
             content = (template_assets / filename).read_bytes()
         else:
             from ..report import _resolve_viewer_asset
@@ -756,6 +833,9 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
             if response.status != 200:
                 raise HTTPException(502, "Reference unavailable")
             content = response.read(limit + 1)
+            length = response.getheader("Content-Length") if hasattr(response,"getheader") else None
+            if length is not None and (not length.isdecimal() or int(length) != len(content)):
+                raise HTTPException(502, "Incomplete reference")
             if len(content) > limit:
                 raise HTTPException(413, "Reference exceeds 32 MiB")
             if not content.lstrip().lower().startswith(b"data_"):
@@ -775,7 +855,7 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
             # A broken installation remains inspectable through Environment.
             # Do not invent numeric defaults before input review succeeds.
             defaults = {}
-        return {"workspace": "." if request.state.researcher and not request.state.admin else str(workspace), "researcher": request.state.researcher, "lab_admin":request.state.admin, "lab_shared":request.state.shared, "version": __version__, "modes": ["complex", "design", "screen", "mature"], "poll_interval_ms": 2000,
+        return {"workspace": "." if request.state.researcher and not request.state.admin else str(workspace), "researcher": request.state.researcher, "lab_admin":request.state.admin, "lab_shared":request.state.shared, "version": __version__, "build_id": build_id, "modes": ["complex", "design", "screen", "mature"], "poll_interval_ms": 2000,
                 "public_msa_consent": saved_msa_consent(request) is True,
                 "presets": {"researcher_exploration": exploration_config(), "standard": {}},
                 "planning_defaults": defaults}
@@ -879,6 +959,7 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
         # an unbounded queue. Each stream has its own bounded cursor.
         if before is None and not active:
             running = manager.store.list(states=active_states, limit=limit,researcher=request.state.owner)
+            result["supervisor"] = manager.supervisor_status()
             result.update(active_jobs=[present_job(job, compact=True) for job in running], active_next_cursor=cursor(running))
         return result
 
@@ -903,6 +984,18 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
         if request.state.owner and record.get("researcher") != request.state.owner:
             result_access(request,identifier)
         return present_job(record)
+
+    @app.get("/api/support")
+    def support_summary(request: Request, job: str = "", lang: str = "ko"):
+        record = {}
+        if job:
+            if not re.fullmatch(r"[a-f0-9]{32}", job):
+                raise HTTPException(404, "Job not found")
+            record = manager.store.get(job)
+            # Result sharing never grants access to another researcher's logs.
+            if request.state.researcher and record.get("researcher") != request.state.researcher:
+                raise HTTPException(404, "Job not found")
+        return {"summary": network_support.summary(workspace, record, lang, __version__) + "\nBuild " + build_id}
 
     @app.get("/api/jobs/{identifier}/logs")
     def job_logs(identifier: str, request: Request, offset: int = 0):
@@ -1101,7 +1194,9 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
 
     @app.get("/api/results/{identifier}/download")
     def download(identifier: str, request: Request, path: str):
-        file = reader(identifier, request).artifact_path(path)
+        result = reader(identifier, request)
+        file = result.artifact_path(path)
+        prefix = "MOCK_" if result.summary().get("mock") else ""
         if not file.is_file():
             raise FileNotFoundError("산출물 파일이 없습니다.")
         if file.suffix.lower() == ".html" and "_explorer" not in file.stem:
@@ -1112,8 +1207,8 @@ def create_app(workspace: str | Path, *, start_workers: bool = True) -> FastAPI:
                 content = package_report(files, {"scope": "exact_saved_entry_and_linked_explorer",
                                                 "source_readonly": True})
                 return Response(content, media_type="application/zip", headers={
-                    "Content-Disposition": 'attachment; filename="report_bundle.zip"'})
-        return FileResponse(file, filename=file.name)
+                    "Content-Disposition": f'attachment; filename="{prefix}report_bundle.zip"'})
+        return FileResponse(file, filename=prefix+file.name)
 
     @app.post("/api/results/{identifier}/export")
     async def export(identifier: str, request: Request):
@@ -1146,6 +1241,8 @@ def serve(workspace: str | Path, host: str = "127.0.0.1", port: int = 18765, no_
         raise ValueError("개인 플랫폼은 loopback에 바인딩합니다. 원격 접속은 SSH 포트포워딩을 사용하세요.")
     sock = socket.socket(socket.AF_INET6 if host == "::1" else socket.AF_INET, socket.SOCK_STREAM)
     timer = None
+    previous_mask = os.umask(0o077)
+    lock = None
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -1156,8 +1253,18 @@ def serve(workspace: str | Path, host: str = "127.0.0.1", port: int = 18765, no_
             raise
         sock.listen(128)
         actual_port = sock.getsockname()[1]
+        root = Path(workspace).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        lock = os.open(root / ".nanocofold-server.lock", os.O_NOFOLLOW | os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("This workspace already has a running server.") from exc
         app = create_app(workspace)
         url = f"http://{'[' + host + ']' if host == '::1' else host}:{actual_port}/"
+        from .lab import LabAccounts
+        if not LabAccounts(root).enabled:
+            url += "#access=" + app.state.start_key
         remote_host = "[::1]" if host == "::1" else "127.0.0.1"
         print(f"NanoCoFold: {url}\n작업 공간: {Path(workspace).resolve()}\n원격: ssh -o ExitOnForwardFailure=yes -L {actual_port}:{remote_host}:{actual_port} USER@HOST", flush=True)
         if not no_browser:
@@ -1169,3 +1276,6 @@ def serve(workspace: str | Path, host: str = "127.0.0.1", port: int = 18765, no_
         if timer is not None:
             timer.cancel()
         sock.close()
+        if lock is not None:
+            os.close(lock)
+        os.umask(previous_mask)

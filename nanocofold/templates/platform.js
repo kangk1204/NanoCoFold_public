@@ -41,6 +41,7 @@ function refreshMetricCaptions(records, mode) {
 }
 function developabilityReviewOnly(row) {
   const reasons = Array.isArray(row?.exclusion_reasons) ? row.exclusion_reasons : String(row?.exclusion_reason || "").split(";").filter(Boolean);
+  if (reasons.length && reasons.every(code => code === "developability_unassessed")) return true;
   return row?.dev_assessment_policy === "sequence_liability_screen_v2" && row.dev_assessment_status === "review_required" && reasons.length > 0 && reasons.every(code => code === "developability_review_required");
 }
 function referenceControl(row) {
@@ -60,6 +61,7 @@ const state = {
   diagnostic: null,
   environment: null,
   environmentJob: null,
+  environmentListKey: null,
   environmentTarget: null,
   environmentRequest: 0,
   environmentKey: null,
@@ -266,6 +268,8 @@ function notice(message, error = false) {
   $("notice").className = error ? "error" : "";
 }
 async function api(path, body, {timeoutMs = 0, readOnly = false} = {}) {
+  const started = Date.now();
+  let http, invalidJSON = false, errorData;
   const controller = timeoutMs ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
@@ -275,22 +279,35 @@ async function api(path, body, {timeoutMs = 0, readOnly = false} = {}) {
       ...(controller ? {signal: controller.signal} : {}),
       ...(body === undefined ? {} : {body: JSON.stringify(body)}),
     });
+    http = response.status;
     if (!response.ok) {
       let data;
       try { data = await response.json(); } catch { data = {error: response.statusText}; }
-      const error = Error(data.error || JSON.stringify(data.detail) || response.statusText);
+      errorData = data;
+      const error = Error(data.network?.[globalThis.I18N?.language] || data.error || JSON.stringify(data.detail) || response.statusText);
       error.responseRejected = true;
       error.httpStatus = response.status;
       throw error;
     }
-    return await response.json();
+    try { return await response.json(); }
+    catch (error) { invalidJSON = error instanceof SyntaxError; throw error; }
   } catch (error) {
-    if (error.responseRejected) throw error;
+    let entry;
+    try {
+      entry = globalThis.NCFSupport?.observe(path, started, http, controller?.signal.aborted, invalidJSON, errorData,
+        body !== undefined && !readOnly);
+    } catch { /* A diagnostic must never change submission handling. */ }
+    if (error.responseRejected) {
+      if (entry) error.supportEntry = entry;
+      throw error;
+    }
     // A missing mutation response cannot tell us whether the server accepted it.
     // Never replay a POST here; the next request is an ordinary status read.
-    throw Error(body === undefined || readOnly
+    const reported = Error(body === undefined || readOnly
       ? "상태 응답이 지연되고 있습니다. 연결이 복구되면 현재 상태를 다시 확인합니다."
       : "처리 상태를 확인하지 못했습니다. 작업·로그를 새로고침해 현재 상태를 확인하세요.");
+    if (entry) reported.supportEntry = entry;
+    throw reported;
   } finally {
     if (timer !== null) clearTimeout(timer);
   }
@@ -414,7 +431,15 @@ function view(name, remember = true) {
   }
   if (name === "batch") refreshBatchHistory().catch(e => notice(e.message, true));
   if (name === "jobs") refreshJobs();
-  if (name === "results") refreshResults();
+  if (name === "results") {
+    refreshResults();
+    // Deep links can finish drawing while the report is still hidden.
+    if (globalThis.Plotly?.Plots?.resize) requestAnimationFrame(() => {
+      for (const chart of document.querySelectorAll("#view-results .chart.js-plotly-plot")) {
+        if (chart.clientWidth && chart.isConnected) Plotly.Plots.resize(chart).catch(() => {});
+      }
+    });
+  }
   if (name === "catalog") ($("catalog-candidate-panel").hidden ? refreshCatalog() : refreshVhhTable()).catch(e => notice(e.message, true));
 }
 const bytesLabel = value => value === null || value === undefined ? "미측정" :
@@ -683,16 +708,21 @@ function inputSettings(forPlan = false) {
     cfg = merge(cfg, {complex:{msa_source:$("novice-msa").value}});
   }
   const effectiveMsa = merge(state.planningDefaults || {}, cfg);
+  if ($("mode").value !== "complex") {
+    const provider = $("input-kind")?.value === "fasta" ? $("provider")?.value
+      : $("input-preparation")?.value === "sequence_prediction" ? $("prediction-provider")?.value : null;
+    if (provider) effectiveMsa.structure = merge(effectiveMsa.structure, {provider});
+  }
   const publicMsa = !simulated && usesPublicMsa(effectiveMsa);
 
   if (publicMsa) cfg.screen = merge(cfg.screen || {}, {allow_public_msa_server: $("novice-consent").checked});
   if (effectiveMsa.structure?.provider === "chai1" && effectiveMsa.structure?.chai1?.msa_mode === "msa")
     cfg.structure = merge(cfg.structure, {allow_public_msa_server: !simulated && $("novice-consent").checked});
   const enteredSeed = $("seed").value;
-  if ($("seed").validity?.badInput) throw Error("Seed는 0–4294967295 정수를 입력하세요.");
+  if ($("seed").validity?.badInput) throw Error("Seed는 0–2147483647 정수를 입력하세요.");
   const effectiveSeed = enteredSeed === "" ? cfg.run?.seed ?? state.planningDefaults?.run?.seed ?? 42 : Number(enteredSeed);
-  if (!Number.isSafeInteger(effectiveSeed) || effectiveSeed < 0 || effectiveSeed >= 2 ** 32)
-    throw Error("Seed는 0–4294967295 정수를 입력하세요.");
+  if (!Number.isSafeInteger(effectiveSeed) || effectiveSeed < 0 || effectiveSeed >= 2 ** 31)
+    throw Error("Seed는 0–2147483647 정수를 입력하세요.");
   for (const id of ["candidate-limit", "design-count"]) {
     if (id === "design-count" && $("mode").value !== "design") continue;
     if (id === "candidate-limit" && !["design", "mature"].includes($("mode").value)) continue;
@@ -719,6 +749,11 @@ function inputSettings(forPlan = false) {
   inputBudgetSeconds();
   if (!forPlan && publicMsa && !$("novice-consent").checked)
     throw fieldError("공용 MSA를 사용하려면 서열 전송에 처음 한 번 동의하세요.", "novice-consent");
+  // The visible single-engine selector follows imports and JSON edits. A
+  // later user selection must not be silently undone by the imported JSON.
+  const selected = $("screen-engine").value;
+  if ($("mode").value === "complex" && cfg.complex && !cfg.complex.comparison_engines && !small)
+    cfg.complex.engine = selected || cfg.complex.engine;
   return merge(cfg, {
     run: {
       mode: $("mode").value,
@@ -728,7 +763,7 @@ function inputSettings(forPlan = false) {
       analysis_preset: $("analysis-preset").value,
     },
     screen: cfg.screen?.comparison?.enabled ? {} : {
-      engine: advanced.screen?.engine || $("screen-engine").value,
+      engine: selected || advanced.screen?.engine,
       // The server resolves the selected engine using its registered installation.
     },
   });
@@ -799,7 +834,7 @@ function resetMutationControls() {
 function noviceComplexSettings(cfg) {
   const current = cfg.complex || {}, small = $("analysis-preset").value === "small-four-v1";
   const engines = small ? cfg.screen?.comparison?.engines : current.comparison_engines;
-  if (!engines) return {...current, engine: current.engine || $("screen-engine").value,
+  if (!engines) return {...current, engine: $("screen-engine").value || current.engine,
     seeds: current.seeds || [cfg.run?.seed ?? 42]};
   const source = small ? cfg.screen?.colabfold?.msa_source : current.msa_source ?? cfg.screen?.colabfold?.msa_source;
   if (!source) throw Error("복합체 비교에 사용할 MSA 준비 방식을 선택하세요.");
@@ -930,13 +965,22 @@ function applyAnalysisSettings(cfg) {
   $('advanced').value = JSON.stringify(cfg, null, 2);
   const savedPreset = cfg.run?.analysis_preset;
   $('analysis-preset').value = [...($('analysis-preset').options || [])].some(o=>o.value === savedPreset) ? savedPreset : 'standard';
-  for (const n of document.querySelectorAll('[data-novice-engine]')) n.checked = (cfg.screen?.comparison?.engines || cfg.complex?.comparison_engines || []).includes(n.value);
+  const complex = cfg.run.mode === "complex";
+  const engines = complex ? cfg.complex?.comparison_engines : cfg.screen?.comparison?.engines;
+  for (const n of document.querySelectorAll('[data-novice-engine]')) n.checked = (engines || []).includes(n.value);
+  const msa = complex ? cfg.complex?.msa_source : cfg.screen?.colabfold?.msa_source;
+  if (msa && $("novice-msa")) $("novice-msa").value = msa;
+  if ($("mature-compare-engines"))
+    $("mature-compare-engines").checked = cfg.run.mode === "mature" && cfg.screen?.comparison?.enabled === true;
+  if (["chai1", "boltz2"].includes(cfg.structure?.provider)) {
+    for (const id of ["provider", "prediction-provider"]) if ($(id)) $(id).value = cfg.structure.provider;
+  }
   for (const id of ['candidate-limit','design-count','selection-limit']) if ($(id)) $(id).value = '';
   $('mode').value = cfg.run.mode;
   $('seed').value = String(cfg.run.seed ?? 42);
   if ($('seed').dataset) $('seed').dataset.quantitySource = 'imported';
   $('mock').checked = cfg.run.mock === true;
-  const engine = $('screen-engine'), selected = cfg.screen?.engine;
+  const engine = $('screen-engine'), selected = (complex && cfg.complex?.engine) || cfg.screen?.engine;
   if (typeof selected === 'string' && selected) {
     if (engine.options && ![...engine.options].some(option=>option.value===selected)) {
       const option = el('option', selected); option.value = selected; engine.append(option);
@@ -1006,6 +1050,7 @@ async function submitReviewedAnalysis() {
   const plan = analysisQuantityPlan(input.config, mode, libraryCount);
   state.analysisSubmitting = true;
   try {
+    if (input.config?.run?.mock === true && !window.confirm(I18N.value(I18N.term("연습용 가상 결과만 만듭니다. 계속할까요?")))) return;
     if (largeQuantityPlan(plan)) {
       const details = I18N.value(I18N.term(noviceModelPlan(input.config, mode, libraryCount)));
       const message = I18N.value(I18N.format('분석 규모 확인\n{0}\n요청 백본 합계: {1}\n엔진 내부 예측 요청 상한: {2}\n고유 서열 수는 생성 후 확정됩니다. 엔진별 샘플 설정은 적용 설정에 보존됩니다.\n이 규모로 작업을 제출하시겠습니까?', [details, plan.requestedBackbones ?? I18N.value(I18N.term('해당 없음')), plan.nativeModelUpper ?? I18N.value(I18N.term('미확정'))]));
@@ -1113,7 +1158,8 @@ function renderAnalysisScale(cfg, mode) {
   document.querySelector('label[for="screen-engine"]').hidden = Array.isArray(comparison);
   const small = $("analysis-preset").value === "small-four-v1";
   $("analysis-scale-note").hidden = mode === "complex";
-  for (const id of ["selection-limit-current", "selection-limit-help"]) $(id).hidden = mode === "complex";
+  for (const id of ["selection-limit", "selection-limit-current", "selection-limit-help"])
+    if ($(id)) $(id).hidden = !["design", "mature"].includes(mode);
   I18N.text($("analysis-scale-note"), I18N.term(small
     ? "작은 시작 설정은 설치 확인용 소규모 분석입니다. 아래 수를 바꾸면 규모를 늘릴 수 있습니다. 후보 서열 수·예측 모델 수·최종 선별 수는 서로 다릅니다."
     : "현재 설정의 생성·평가 규모를 확인하세요. 백본 수와 서열 수는 다를 수 있으며, 후보가 늘면 계산 시간과 저장 공간도 늘어납니다."));
@@ -1124,7 +1170,7 @@ function fields() {
   const mode = $("mode").value;
   if ($("mature-library-settings")) $("mature-library-settings").hidden = mode !== "mature";
   $("region-fields").hidden = mode === "complex";
-  for (const [id, visible] of [["candidate-limit", ["design", "mature"].includes(mode)], ["design-count", mode === "design"], ["selection-limit", mode !== "complex"]]) {
+  for (const [id, visible] of [["candidate-limit", ["design", "mature"].includes(mode)], ["design-count", mode === "design"], ["selection-limit", ["design", "mature"].includes(mode)]]) {
     if (!$(id)) continue;
     $(id).hidden = !visible;
     document.querySelector(`label[for="${id}"]`).hidden = !visible;
@@ -1163,10 +1209,17 @@ function chooseStructureInput(source) {
 
   syncAlternativeInputs();
 }
+async function readInputText(file) {
+  const invalid = () => Error(I18N.value(I18N.term("텍스트 파일을 UTF-8로 저장한 뒤 다시 열어 주세요.")));
+  if (/\.(docx?|xlsx?|pdf|zip|gz)$/i.test(file.name)) throw invalid();
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes.includes(0) || (bytes[0]===80 && bytes[1]===75 && bytes[2]===3 && bytes[3]===4)) throw invalid();
+  try { return new TextDecoder("utf-8",{fatal:true}).decode(bytes); } catch { throw invalid(); }
+}
 async function importCanonicalFasta(fileId, textId) {
   const file = $(fileId).files?.[0]; if (!file) return;
   const revision = state.inputRevision, before = $(textId).value;
-  const content = await file.text();
+  const content = await readInputText(file);
   if (revision !== state.inputRevision || before !== $(textId).value)
     throw Error("파일을 읽는 동안 입력이 변경되었습니다. 현재 FASTA를 유지합니다.");
   alternativeInputDrafts.set(textId, before);
@@ -1358,7 +1411,7 @@ async function prepareInput() {
     };
   const wt = $("wt-structure").files[0];
   if (wt && $("mode").value === "mature")
-    payload.wt_structure = { filename: wt.name, content: await wt.text() };
+    payload.wt_structure = { filename: wt.name, content: await readInputText(wt) };
   let result;
   if ($("mode").value === "complex") {
     const proteins = noviceComplexProteins();
@@ -1417,7 +1470,7 @@ async function prepareInput() {
     summary.replaceChildren(el("h3",I18N.term("이번에 실행할 입력과 조건")),
       el("p",`${mode} · ${entries.map(p=>`${p.id}: ${p.sequence.length} aa`).join(" · ")} · Seed ${complex ? cfg.complex.seeds.join(", ") : cfg.run.seed}`),
       el("p",I18N.format("평가 엔진: {0} · 엔진 점수를 합산하지 않습니다.", [engines.join(" · ")])),
-      el("p",I18N.format("MSA: {0} · 공용 전송 동의: {1}", [msaSource, cfg.screen.allow_public_msa_server===true ? I18N.term("현재 입력에 동의") : I18N.term("외부 전송 없음")])),
+      el("p",I18N.format("MSA: {0} · 공용 전송 동의: {1}", [msaSource, !cfg.run.mock && [cfg.screen, cfg.structure, cfg.complex].some(section => section?.allow_public_msa_server === true) ? I18N.term("현재 입력에 동의") : I18N.term("외부 전송 없음")])),
       el("p",I18N.term(noviceModelPlan(cfg,mode,mode==="screen"?noviceFasta($("vhh-fasta").value).length:0))));
   }
   if (result.review?.engine_conditions?.length) {
@@ -1518,11 +1571,23 @@ function renderEnvironmentStatus() {
   if (state.environment?.diagnostics) renderDiagnostics(state.environment.diagnostics);
   else $("diagnostics-output").replaceChildren();
 }
+function environmentListKey() {
+  const mode = $("environment-mode").value;
+  return JSON.stringify((state.jobs || []).filter(j => j.kind === "diagnostics" && j.mode === mode)
+    .map(j => [j.id, j.state]));
+}
+async function refreshIdleEnvironment() {
+  // Another tab may have retried after cancellation. The list only signals a
+  // change. The status endpoint checks the selected input, GPU and engine scope.
+  if (state.environmentJob || state.environmentLoading || state.environmentSubmitting) return;
+  if (state.environmentListKey !== environmentListKey()) await refreshEnvironmentStatus();
+}
 async function refreshEnvironmentStatus() {
   // A submission is followed by its own fresh lookup. An older lookup must not
   // restore a previous successful receipt while a new check is being submitted.
   if (state.environmentSubmitting) return;
   const request = ++state.environmentRequest, payload = environmentPayload();
+  state.environmentListKey = environmentListKey();
   const key = JSON.stringify(payload);
   if (key !== state.environmentKey) {
     state.environmentKey = key;
@@ -1733,6 +1798,8 @@ async function refreshJobs() {
   state.pollingJobs = true;
   try {
     const page = await api("/api/jobs", undefined, {timeoutMs: 15000});
+    const alert = $("supervisor-alert");
+    if (alert) alert.hidden = page.supervisor?.healthy !== false;
     state.jobs = [...new Map([...(page.jobs || []), ...(page.active_jobs || [])].map(job => [job.id, job])).values()]
       .sort((a, b) => b.created - a.created || String(b.id).localeCompare(String(a.id)));
     if (state.lastRequest && !state.restoringReceipt && state.receiptKnown !== state.lastRequest) {
@@ -1753,6 +1820,7 @@ async function refreshJobs() {
       }
     }
     if (state.environment?.reason === "status_unavailable") await refreshEnvironmentStatus();
+    else if (state.currentView === "environment") await refreshIdleEnvironment();
     const checkCaption = job => job.diagnostics?.ok === true ? "환경 확인 통과"
       : job.diagnostics?.ok === false ? "환경 확인 미충족" : "점검 결과 미기록";
     const jobButton = job => {
@@ -1794,9 +1862,11 @@ async function refreshJobs() {
       $("job-detail").replaceChildren(
         el(
           "p",
-          job.kind === "diagnostics" && job.state === "complete"
-            ? I18N.concat([I18N.term(checkCaption(job)), " · ", I18N.format("{0}초", [Math.round(job.elapsed_seconds || 0)])])
-            : I18N.format("{0} · {1} · {2} · {3}초", [(states[job.state] ? I18N.term(states[job.state]) : job.state), I18N.term(jobPhaseCaption(job)), I18N.term(jobProgressCaption(job)), Math.round(job.elapsed_seconds || 0)]),
+          job.state === "queued"
+            ? I18N.term(job.phase === "waiting_for_gpu" || job.phase === "resume_validation" ? jobPhaseCaption(job) : states.queued)
+            : job.kind === "diagnostics" && job.state === "complete"
+              ? I18N.concat([I18N.term(checkCaption(job)), " · ", I18N.format("{0}초", [Math.round(job.elapsed_seconds || 0)])])
+              : I18N.format("{0} · {1} · {2} · {3}초", [(states[job.state] ? I18N.term(states[job.state]) : job.state), I18N.term(jobPhaseCaption(job)), I18N.term(jobProgressCaption(job)), Math.round(job.elapsed_seconds || 0)]),
         ),
       );
       if (job.timing) $("job-detail").append(el("p",environmentTiming(job),"next-step"));
@@ -1906,8 +1976,8 @@ async function refreshJobs() {
           renderDiagnostics({ok:false, checks:failed}, body, false);
           $("job-actions").append(details);
         }
-      } else if (job.kind === "analysis" && !job.result_id) {
-        $("job-detail").append(el("p", I18N.term(["queued", "running", "cancelling"].includes(job.state)
+      } else if (job.kind === "analysis" && !job.result_id && job.state !== "queued") {
+        $("job-detail").append(el("p", I18N.term(["running", "cancelling"].includes(job.state)
           ? job.state === "cancelling"
             ? "작업을 종료하고 있습니다. 취소로 표시될 때까지 기다려 주세요."
             : "분석 중입니다. 화면을 이동하거나 브라우저를 닫아도 계속 실행됩니다. 진행 표시가 오래 같아도 계산 중일 수 있으니 상세 실행 로그를 확인하세요."
@@ -2153,6 +2223,14 @@ async function loadResult(id) {
     $("hotspot-filter").checked = false;
   }
   state.result = summary;
+  if (!offline && state.navigationReady && state.currentView === "results") {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("result") !== id) {
+      url.searchParams.set("result", id);
+      url.searchParams.delete("candidate");
+      history.replaceState(null, "", url);
+    }
+  }
   state.catalogCandidateSearch = null;
   $("notice").hidden = true;  // A successfully opened result dismisses the prior completion notice.
   state.retentionPlan = null;
@@ -2370,6 +2448,7 @@ function showVhhSequence(row) {
     }
   };
   value.onpointerup = event => { if (event.button === 0) selectSequence(true); };
+  value.onkeydown = event => window.NanoCoFoldResultViewer?.moveSequenceCaret?.(value, event);
   value.onkeyup = event => { if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) selectSequence(); };
   if (panel.hidden) return;
   const id = row.candidate_id;
@@ -2387,8 +2466,8 @@ function showVhhSequence(row) {
   };
   save.onclick = () => {
     const header = String(id).replace(/[\r\n]/g, " ");
-    const filename = header.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 100);
-    saveBlob(new Blob([`>${header}\n${sequence}\n`], {type:"text/plain;charset=utf-8"}), "VHH-" + filename + ".fasta");
+    const filename = Array.from(header.normalize("NFC").replace(/[^\p{L}\p{N}._-]/gu, "_")).slice(0, 60).join("");
+    saveBlob(new Blob([`>${header}${state.result?.mock ? " MOCK_PRACTICE_ONLY_NO_PREDICTION_DO_NOT_ORDER" : ""}\n${sequence}\n`], {type:"text/plain;charset=utf-8"}), "VHH-" + filename + ".fasta");
   };
 }
 async function fetchComparisonReference(code) {
@@ -2655,7 +2734,7 @@ function renderCandidates() {
     columns.splice(0,columns.length,...core);
   }
   const captions = {quality_eligible: "품질 적격 (결합 부위 제외)", final_eligible: "기록 적격", selected: "기록 선별", exclusion_reasons: "기록 제외 사유"};
-  captions.n_hotspots_contacted = "결합 부위 접촉 수"; captions.hotspot_site_status = "지정 결합 부위 충족";
+  captions.n_hotspots_contacted = "결합 부위 접촉 수"; captions.hotspot_site_status = "결합 부위 기준 충족";
   captions.predictor_engine = "예측 엔진"; captions.design_origin = "생성 엔진";
   captions.n_clashes = "충돌 원자쌍";
   Object.assign(captions, metricCaptions);
@@ -2671,7 +2750,12 @@ function renderCandidates() {
       const select = $("sort-metric");
       if (![...select.options].some(option => option.value === k)) {const option = el("option", (captions[k] ? I18N.term(captions[k]) : k));option.value = k;select.append(option);}
       $("descending").checked = f.sort === k ? !f.descending : !["candidate_id","predictor_engine","design_origin","seed","model","hotspot_site_status","pass_hotspot","site_selection_eligible","pose_consensus_status","design_consistency_status","review_priority","candidate_review_priority","design_binder_rmsd_A","review_rank"].includes(k);
+      const restoreFocus = document.activeElement === button;
       select.value = k; renderCandidates();
+      if (restoreFocus) {
+        const next = Array.from($("candidate-table").querySelectorAll("thead th")).find(cell => cell.dataset.columnKey === k);
+        next?.querySelector("button.sort-header")?.focus({preventScroll:true});
+      }
     };
     th.append(button);
     th.dataset.ncfCaption = captions[k] || k;
@@ -2783,6 +2867,13 @@ async function selectCandidate(id) {
   const row = state.candidate;
   showVhhSequence(row);
   if (!row) return;
+  // Keep the selection local to this history entry, scoped to the current account.
+  if (!offline && state.navigationReady && state.currentView === "results" && state.result?.id) {
+    const url = new URL(window.location.href);
+    url.searchParams.set("result", state.result.id);
+    if (url.searchParams.get("candidate") !== id) url.searchParams.delete("candidate");
+    history.replaceState({ncfResult:state.result.id,ncfCandidate:id,scope:state.receiptKey}, "", url);
+  }
   I18N.text($("candidate-title"), (state.displayAliases?.[id] ? state.displayAliases?.[id] : id));
   syncCandidateNavigation();
   const detail = $("candidate-detail");
@@ -3114,6 +3205,11 @@ async function loadStructure() {
   // The selected observation now owns this view. Retiring the previous viewer
   // also prevents sequence clicks from selecting its coordinates during I/O.
   state.structure = null;
+  const previousPlot = $("pae");
+  if (previousPlot) {
+    if (previousPlot.data) window.Plotly?.purge?.(previousPlot);
+    previousPlot.replaceChildren();
+  }
   disposeResultViewer();
   I18N.text($("structure-note"), I18N.term("MolStar 구조가 준비될 때까지 기다리세요."));
   try {
@@ -3481,8 +3577,8 @@ async function exportResult() {
       throw Error("저장된 복합체 서열을 확인할 수 없습니다. 전달용 ZIP의 sequences.fasta 또는 원본 설정을 확인하세요.");
     const blob =
       format === "fasta"
-        ? new Blob([data.sequences_fasta ?? state.rows.filter(r => r.sequence)
-            .map(r => `>${r.candidate_id}\n${r.sequence}\n`).join("")],
+        ? new Blob([(data.sequences_fasta ?? state.rows.filter(r => r.sequence)
+            .map(r => `>${r.candidate_id}\n${r.sequence}\n`).join("")).replace(/^>.*$/gm, line=>data.summary.mock && !line.includes("MOCK_PRACTICE") ? line+" MOCK_PRACTICE_ONLY_NO_PREDICTION_DO_NOT_ORDER" : line)],
             { type: "text/plain;charset=utf-8" })
         : new Blob([JSON.stringify({ ...data, filters: filters(), provenance: {
             ...data.provenance, filters: filters(), filtered_ids: state.filtered.map(r => r.candidate_id),
@@ -3518,7 +3614,7 @@ function saveBlob(blob, name) {
   const url = URL.createObjectURL(blob),
     a = el("a");
   a.href = url;
-  a.download = name;
+  a.download = state.result?.mock && !/^(MOCK_|NanoCoFold_support_|NanoCoFold-candidates)/.test(name) ? "MOCK_"+name : name;
   document.body.append(a);
   a.click();
   a.remove();
@@ -3861,7 +3957,7 @@ function initBatch(){
     reset(); const revision=batchInputRevision;
     if(file.size>20*1024*1024){notice("파일은 20MB 이하입니다.",true);return;}
     try {
-      const content=await file.text(); if(revision!==batchInputRevision)return;
+      const content=await readInputText(file); if(revision!==batchInputRevision)return;
       $("batch-content").value=content;
       if(file.name.toLowerCase().endsWith(".json"))$("batch-format").value="json";
       $("batch-content-details").open=true; syncBatchFields();
@@ -3986,7 +4082,7 @@ async function boot() {
     const revision = state.inputRevision;
     try {
       const parsed = await api("/api/configs/parse", {
-        content: await $("yaml-file").files[0].text(),
+        content: await readInputText($("yaml-file").files[0]),
       });
       if (revision !== state.inputRevision) throw Error("불러오는 동안 입력이 변경되었습니다. 현재 입력을 유지합니다.");
       applyAnalysisSettings(parsed.config);
@@ -4007,7 +4103,7 @@ async function boot() {
     const loaded = await api(
       "/api/inputs/load",
       file
-        ? { filename: file.name, content: await file.text(), model_index: $("model-index").valueAsNumber }
+        ? { filename: file.name, content: await readInputText(file), model_index: $("model-index").valueAsNumber }
         : { pdb_id: $("pdb-id").value, assembly_id: $("assembly-id").value, model_index: $("model-index").valueAsNumber },
     );
     if (request !== state.inputStructureRequest) return;
@@ -4152,6 +4248,8 @@ async function boot() {
   });
   $("environment-mode").onchange = () => { state.environmentTarget = null; refreshEnvironmentStatus().catch(e => notice(e.message, true)); };
   action("diagnose-environment", submitDiagnostic);
+  action("job-support", () => NCFSupport.show(state.job));
+  action("environment-support", () => NCFSupport.show(state.environmentJob || state.environment?.job_id || state.jobs?.find(j => j.kind === "diagnostics" && j.timing && (!state.researcher || state.researcher===j.researcher))?.id));
   action("start-job", submitReviewedAnalysis);
   action("install-profile-button", async () => {
     const job = await api("/api/setup", {
@@ -4228,6 +4326,13 @@ async function boot() {
       $("review-output").hidden = true;
     });
   }
+  $("advanced").addEventListener("input", () => {
+    let cfg;
+    try { cfg = JSON.parse($("advanced").value); } catch { return; }
+    const selected = ($("mode").value === "complex" && cfg?.complex?.engine) || cfg?.screen?.engine;
+    if (selected && [...$("screen-engine").options].some(option => option.value === selected))
+      $("screen-engine").value = selected;
+  });
   $("view-input").addEventListener("input", invalidateInput);
   $("seed").addEventListener("input", () => { $("seed").dataset.quantitySource = "direct"; });
   const session = await api("/api/session");
@@ -4300,7 +4405,7 @@ async function boot() {
   } catch (_) {}
   state.presets = session.presets || {};
   state.planningDefaults = session.planning_defaults || {};
-  I18N.text($("platform-version"), session.version ? "v" + session.version : "");
+  I18N.text($("platform-version"), session.version ? "v" + session.version + (session.build_id ? " · "+session.build_id : "") : "");
   [state.starter, state.capabilities] = await Promise.all([api("/api/starter-presets"), api("/api/capabilities")]);
   I18N.text($("workspace-path"), session.workspace);
   fields();
@@ -4313,7 +4418,9 @@ async function boot() {
   if (requested) await loadResult(requested);
   state.navigationReady = true;
   await restoreNavigation();
-  const requestedCandidate = new URLSearchParams(window.location.search).get("candidate");
+  const previous = window.history.state;
+  const requestedCandidate = new URLSearchParams(window.location.search).get("candidate") ||
+    (previous?.scope === state.receiptKey && previous?.ncfResult === requested ? previous.ncfCandidate : null);
   if (requested && requestedCandidate && state.currentView === "results") {
     const matches = new URLSearchParams(window.location.hash.slice(1)).get("matches") || "";
     await openExactCandidate(requestedCandidate, matches);
@@ -4330,7 +4437,7 @@ function noviceFasta(content) {
   for (const raw of content.trim().split(/\r?\n/)) {
     const line = raw.trim(); if (!line) continue;
     if (line.startsWith(">")) { current = {name: line.slice(1).trim(), sequence: "", copies: 1}; rows.push(current); }
-    else { if (!current) throw Error("FASTA는 >이름으로 시작해야 합니다."); current.sequence += line.replace(/\s/g, "").toUpperCase(); }
+    else { if (!current) throw Error("FASTA는 >이름으로 시작해야 합니다."); current.sequence += line.replace(/\s/g, "").replace(/[a-z]/g, letter => letter.toUpperCase()); }
   }
   if (!rows.length)
     throw Error("이름과 표준 아미노산 서열을 확인하세요. X·DNA/RNA·빈 서열은 사용할 수 없습니다.");
@@ -4392,6 +4499,8 @@ async function initNoviceFlow() {
   $("tutorial-mode").hidden = true; I18N.text($("load-tutorial"), I18N.term("이 목적의 공개 예제 불러오기"));
   inputCard.prepend(tutorialControls);
   inputCard.append($("tutorial-status"));
+  const practiceBanner = el("strong", I18N.term("MOCK · 연습용 가상 데이터입니다. 실제 예측 및 발주에 사용할 수 없습니다."), "warning");
+  practiceBanner.id="practice-banner";practiceBanner.hidden=true;host.prepend(practiceBanner);
   const demoControls = el("details"); demoControls.append(el("summary", I18N.term("GPU 없이 사용 흐름 연습 · 합성 데모")), $("mock").closest("label"), $("fill-demo")); inputCard.append(demoControls);
   I18N.text(purposeCard.querySelector("h2"), I18N.term("어떤 분석을 시작할까요?")); purposeCard.querySelectorAll("p").forEach(node => node.hidden = true);
   const purposeHelp = el("p", I18N.term("복합체: 단백질들을 함께 예측 · 설계: 새 VHH 생성 · 비교: 보유 VHH 전체 평가 · 변이: WT와 치환 후보 평가"));
@@ -4479,6 +4588,10 @@ async function initNoviceFlow() {
       if (active.has(id) && field.value.trim()) {
         try {
           const rows = noviceFasta(field.value);
+          if (rows.some(r => r.sequence.length>=30 && /^[ACGTN]+$/.test(r.sequence) && r.sequence.replace(/N/g,"").length >= r.sequence.length*.8))
+            throw Error("DNA 서열로 보입니다. 아미노산 서열을 확인하세요.");
+          if (id !== "complex-fasta" && rows.some(r => /\s/.test(r.name)))
+            throw Error("FASTA 이름은 공백 없이 입력하세요. 단어 사이는 _로 연결하세요.");
           if (id === "target-fasta" && rows.length !== 1) throw Error("단일 분석은 표적 1개입니다. 여러 표적은 배치 분석을 사용하세요.");
           if (id === "wt-fasta" && rows.length !== 1) throw Error("WT VHH 1개를 입력하세요.");
         } catch (error) { message = error.message; }
@@ -4510,6 +4623,8 @@ async function initNoviceFlow() {
     $("region-fields").hidden=isComplex;
     if ($("mature-library-settings")) $("mature-library-settings").hidden=$("mode").value!=="mature";
     const simulated=$("mock").checked&&!isComplex;
+    if(simulated) demoControls.open=true;
+    $("practice-banner").hidden=!simulated;
     ml.hidden=msa.hidden=simulated || controls.hidden;
     cl.hidden=msaNote.hidden=true;demoMsaNote.hidden=!simulated;
     try {const cfg = inputSettings(true);
@@ -4545,11 +4660,27 @@ async function initNoviceFlow() {
   }
   next.onclick=()=>{try {if(step===1)validateInputs();else inputSettings();jump(step+1);}catch(e){I18N.text(reason, I18N.term(e.message));reason.setAttribute("role","alert");const field=e.inputField||(step===2?$("advanced"):$("mode").value==="complex"?fasta:$("input-kind").value==="fasta"?$("target-fasta"):$("structure-file"));field?.focus();field?.setAttribute("aria-invalid","true");}};
   start.onclick=()=>{fields();jump(1);};prev.onclick=()=>jump(step-1);
-  function copiesReview(){try{const old=[...copies.querySelectorAll("input")].map(i=>i.value),rows=noviceFasta(fasta.value);copies.replaceChildren(...rows.map((r,i)=>{const l=el("label",I18N.format("{0} · {1} · {2} aa · 사본 수", [String.fromCharCode(65+i), r.name, r.sequence.length])),n=el("input");n.id="complex-copies-"+i;n.type="number";n.min="1";n.max="25";n.value=old[i]||"1";l.append(n);return l;}));}catch{copies.replaceChildren();}}
-  fasta.addEventListener("input",copiesReview);
-  host.addEventListener("input",e=>{clearOptionErrors();I18N.text(reason, "");render();if(restoring)return;clearTimeout(draftTimer);draftTimer=setTimeout(()=>{const fields={};for(const n of host.querySelectorAll("input[id],select[id],textarea[id]")){if(n.type!=="file"&&n.id!=="novice-consent")fields[n.id]=n.type==="checkbox"?n.checked:n.value;}fields.comparison_engines=[...controls.querySelectorAll('[data-novice-engine]:checked')].map(i=>i.value);saveQueue=saveQueue.catch(()=>{}).then(()=>api("/api/draft",{version:1,fields})).catch(e=>{I18N.text(reason, I18N.concat([I18N.term("초안 저장 실패: "), e.message]));});},500);});
-  action("load-tutorial",async()=>{const revision=state.inputRevision;const example=await api("/api/tutorials/"+$("tutorial-mode").value),entry=example.payload.entries[0];if(revision!==state.inputRevision)throw Error("불러오는 동안 입력이 변경되었습니다. 현재 입력을 유지합니다.");$("mode").value=example.mode;$("input-kind").value="fasta";$("analysis-preset").value="small-four-v1";$("advanced").value="{}";for(const n of controls.querySelectorAll("[data-novice-engine]")) n.checked=state.starter.engines.includes(n.value);resetMutationControls();$("mock").checked=false;$("candidate-limit").value="";$("design-count").value="";if($("selection-limit"))$("selection-limit").value="";$("seed").value="42";$("job-name").value=example.payload.name;$("target-fasta").value=entry.content||"";$("vhh-fasta").value=entry.vhh_fasta||"";$("wt-fasta").value=entry.wt_fasta||"";fasta.value=(entry.proteins||[]).map(p=>`>${p.name}\n${p.sequence}`).join("\n");consent.checked=state.publicMsaConsent===true;invalidateInput();copiesReview();fields();jump(1);I18N.text($("tutorial-status"), I18N.term("공개 입력을 불러왔습니다. 아직 계산은 시작하지 않았습니다."));});
-  render();const draftRevision=state.inputRevision;purposeChoices.querySelectorAll("button").forEach(button=>button.disabled=true);start.disabled=true;$("load-tutorial").disabled=true;try{const draft=await api("/api/draft");if(draftRevision!==state.inputRevision)throw Error("입력이 변경되어 저장된 초안을 덮어쓰지 않았습니다.");restoring=true;for(const [id,value]of Object.entries(draft.fields||{})){const n=$(id);if(n&&host.contains(n)&&n.type!=="file"&&n.id!=="novice-consent"){if(n.type==="checkbox")n.checked=value===true;else n.value=String(value);}}if(Object.hasOwn(draft.fields||{},'seed')&&$('seed').dataset)$('seed').dataset.quantitySource='restored';if(draft.fields?.comparison_engines)for(const n of controls.querySelectorAll('[data-novice-engine]'))n.checked=draft.fields.comparison_engines.includes(n.value);consent.checked=state.publicMsaConsent===true;fields();copiesReview();if(Object.keys(draft.fields||{}).length)I18N.text(task, I18N.term("초안 입력을 복원했습니다. 구조 파일을 다시 선택하고 입력을 확인하세요. 저장된 MSA 동의와 환경 확인 기록은 유지됩니다."));}catch(e){I18N.text(reason, I18N.concat([I18N.term("초안 복원 실패: "), e.message]));}finally{restoring=false;purposeChoices.querySelectorAll("button").forEach(button=>button.disabled=false);start.disabled=false;$("load-tutorial").disabled=false;render();}
+  function copiesReview(restored = null) {
+    try {
+      // Preserve counts for the same named sequence on reorder. A different
+      // record at the same list position must not inherit another copy count.
+      const previous = new Map([...copies.querySelectorAll("input")].map(n => [n.recordKey, n.value]));
+      const rows = noviceFasta(fasta.value);
+      copies.replaceChildren(...rows.map((r, i) => {
+        const label = el("label", I18N.format("{0} · {1} · {2} aa · 사본 수", [String.fromCharCode(65+i), r.name, r.sequence.length]));
+        const n = el("input");
+        n.id = "complex-copies-" + i; n.type = "number"; n.min = "1"; n.max = "25";
+        n.recordKey = JSON.stringify([r.name, r.sequence]);
+        n.value = restored ? String(restored[n.id] ?? 1) : previous.get(n.recordKey) || "1";
+        label.append(n);
+        return label;
+      }));
+    } catch { copies.replaceChildren(); }
+  }
+  fasta.addEventListener("input", () => copiesReview());
+  host.addEventListener("input",e=>{clearOptionErrors();I18N.text(reason, "");render();if(restoring)return;clearTimeout(draftTimer);draftTimer=setTimeout(()=>{const fields={};for(const n of host.querySelectorAll("input[id],select[id],textarea[id]")){if(n.type!=="file"&&n.id!=="novice-consent"&&n.id!=="mock")fields[n.id]=n.type==="checkbox"?n.checked:n.value;}fields.comparison_engines=[...controls.querySelectorAll('[data-novice-engine]:checked')].map(i=>i.value);saveQueue=saveQueue.catch(()=>{}).then(()=>api("/api/draft",{version:1,fields})).catch(e=>{I18N.text(reason, I18N.concat([I18N.term("초안 저장 실패: "), e.message]));});},500);});
+  action("load-tutorial",async()=>{const revision=state.inputRevision;const example=await api("/api/tutorials/"+$("tutorial-mode").value),entry=example.payload.entries[0];if(revision!==state.inputRevision)throw Error("불러오는 동안 입력이 변경되었습니다. 현재 입력을 유지합니다.");$("mode").value=example.mode;$("input-kind").value="fasta";$("analysis-preset").value="small-four-v1";$("advanced").value="{}";for(const n of controls.querySelectorAll("[data-novice-engine]")) n.checked=state.starter.engines.includes(n.value);resetMutationControls();$("mock").checked=false;$("candidate-limit").value="";$("design-count").value="";if($("selection-limit"))$("selection-limit").value="";$("seed").value="42";$("job-name").value=example.payload.name;$("target-fasta").value=entry.content||"";$("vhh-fasta").value=entry.vhh_fasta||"";$("wt-fasta").value=entry.wt_fasta||"";fasta.value=(entry.proteins||[]).map(p=>`>${p.name}\n${p.sequence}`).join("\n");consent.checked=state.publicMsaConsent===true;invalidateInput();copiesReview(Object.fromEntries((entry.proteins||[]).map((p,i)=>["complex-copies-"+i,p.copies??1])));fields();jump(1);I18N.text($("tutorial-status"), I18N.term("공개 입력을 불러왔습니다. 아직 계산은 시작하지 않았습니다."));});
+  render();const draftRevision=state.inputRevision;purposeChoices.querySelectorAll("button").forEach(button=>button.disabled=true);start.disabled=true;$("load-tutorial").disabled=true;try{const draft=await api("/api/draft");if(draftRevision!==state.inputRevision)throw Error("입력이 변경되어 저장된 초안을 덮어쓰지 않았습니다.");restoring=true;for(const [id,value]of Object.entries(draft.fields||{})){if(id==="mock")continue;const n=$(id);if(n&&host.contains(n)&&n.type!=="file"&&n.id!=="novice-consent"){if(n.type==="checkbox")n.checked=value===true;else n.value=String(value);}}if(Object.hasOwn(draft.fields||{},'seed')&&$('seed').dataset)$('seed').dataset.quantitySource='restored';if(draft.fields?.comparison_engines)for(const n of controls.querySelectorAll('[data-novice-engine]'))n.checked=draft.fields.comparison_engines.includes(n.value);consent.checked=state.publicMsaConsent===true;fields();copiesReview(draft.fields||{});if(Object.keys(draft.fields||{}).length)I18N.text(task, I18N.term("초안 입력을 복원했습니다. 구조 파일을 다시 선택하고 입력을 확인하세요. 저장된 MSA 동의와 환경 확인 기록은 유지됩니다."));}catch(e){I18N.text(reason, I18N.concat([I18N.term("초안 복원 실패: "), e.message]));}finally{restoring=false;purposeChoices.querySelectorAll("button").forEach(button=>button.disabled=false);start.disabled=false;$("load-tutorial").disabled=false;render();}
 }
 I18N.init();
 document.addEventListener("nanocofold:language", () => {

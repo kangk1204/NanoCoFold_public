@@ -512,6 +512,9 @@ body{font-size:18px}input:not([type=checkbox]):not([type=radio]),select,textarea
 #lab-account:not([hidden]){grid-column:1/-1;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 #lab-account span{overflow-wrap:anywhere;min-width:0}
 #lab-password-dialog{box-sizing:border-box;width:min(28rem,calc(100% - 2rem));max-height:90vh;overflow:auto;padding:1.5rem;border:1px solid #b6c6ca;border-radius:8px;color:#1c2c38}
+#support-dialog{box-sizing:border-box;width:min(40rem,calc(100% - 2rem));max-height:90vh;overflow:auto;border:1px solid #b6c6ca;border-radius:8px;color:#1c2c38}
+#support-dialog::backdrop{background:rgb(9 36 46 / 55%)}
+#support-text{white-space:pre-wrap;overflow-wrap:anywhere;word-break:keep-all;max-height:50vh;font:inherit;font-size:.94rem;line-height:1.5;background:#edf6f4;color:#183b40;border-left:3px solid #176d65;padding:1rem}
 #lab-password-dialog::backdrop{background:rgb(9 36 46 / 55%)}
 #lab-password-form label,#lab-password-form input{display:block;width:100%}
 #lab-password-form label{margin:.7rem 0}
@@ -572,6 +575,9 @@ body{font-size:18px}input:not([type=checkbox]):not([type=radio]),select,textarea
 .decision-guide :is(dt,dd) { margin:0; overflow-wrap:anywhere; }
 /* Long handoff labels and unbroken diagnostic codes must fit narrow reports. */
 #view-results [data-handoff-status] :is(li,code,li span){min-width:0;white-space:normal;overflow-wrap:anywhere;word-break:normal}
+
+#candidate-title,#candidate-detail,#vhh-sequence-label,#view-results .candidate-navigation{min-width:0;overflow-wrap:anywhere}
+#view-results .chart{min-width:0;max-width:100%;overflow-x:auto}
 </style></head><body><header class="offline-header"><div class="offline-brand"><strong>NanoCoFold · 오프라인 결과 탐색</strong><span>전체 후보 · 관측 · 구조 · 출처 포함</span></div><div class="language-switch"><label for="language-select">Language</label> <select id="language-select" disabled aria-label="Language / 언어"><option value="en" lang="en">English</option><option value="ko" lang="ko">한국어</option></select></div></header><main><div id="notice" role="status" aria-live="polite" hidden></div><section id="view-results">
 
         <h1>분석 결과 보고서</h1><p class="muted">NanoCoFold · 저장된 분석 결과</p><nav class="report-nav" aria-label="보고서 내 탐색"><a href="#report-input">01 입력·설정</a><a href="#result-summary">02 후보·모델 수</a><a href="#report-comparison">03 후보 비교</a><a href="#report-exclusions">04 제외·미평가</a><a href="#candidate-title">05 구조·PAE</a><a href="#report-provenance">06 출처·산출물</a></nav>
@@ -910,6 +916,30 @@ body{font-size:18px}input:not([type=checkbox]):not([type=radio]),select,textarea
       </section></main><script id="result-data" type="application/json">__RESULT_DATA__</script><script>window.NANOCOFOLD_OFFLINE=JSON.parse(document.getElementById("result-data").textContent);document.getElementById("result-data").textContent="";</script><script>__PLOTLY_JS__</script><script>__3DMOL_JS__</script><script>__MOLSTAR_JS__</script><script>/* Mol* 5.12.0, local assets and saved coordinates only. */
 "use strict";
 window.NanoCoFoldResultViewer = class NanoCoFoldResultViewer {
+  // A read-only textarea may scroll the page instead of moving the caret.
+  // Keep native copy shortcuts and the fixed end of a backwards selection.
+  static moveSequenceCaret(input, event) {
+    const key = event.key, size = input.value.length;
+    if (!size || event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented) return;
+    const left = key === "ArrowLeft" || key === "ArrowUp";
+    if (!left && !["ArrowRight", "ArrowDown", "Home", "End"].includes(key)) return;
+    event.preventDefault();
+    const {selectionStart: start, selectionEnd: end, selectionDirection} = input;
+    const backwards = selectionDirection === "backward";
+    const anchor = backwards ? end : start, caret = backwards ? start : end;
+    let next;
+    if (key === "Home") next = 0;
+    else if (key === "End") next = size;
+    else if (!event.shiftKey && start !== end) next = left ? start : end;
+    else next = caret + (left ? -1 : 1);
+    if (event.shiftKey) {
+      next = Math.max(0, Math.min(size, next));
+      input.setSelectionRange(Math.min(anchor, next), Math.max(anchor, next), next < anchor ? "backward" : "forward");
+    } else {
+      next = Math.max(0, Math.min(size - 1, next));
+      input.setSelectionRange(next, next);
+    }
+  }
   static sequenceResidues(sequence, data) {
     const empty = Array.from(sequence || "", () => null);
     if (!sequence || !/^[ACDEFGHIKLMNPQRSTVWY]+$/.test(sequence)) return empty;
@@ -1103,7 +1133,7 @@ window.NanoCoFoldResultViewer = class NanoCoFoldResultViewer {
         ...(atom ? {auth_atom_id: atom, ...(atomId != null ? {atom_id: atomId} : {})} : {})};
     })};
   }
-  async component(structure, schema, key, label, color, type, alpha = 1) {
+  async component(structure, schema, key, label, color, type, alpha = 1, sizeFactor) {
     const {StructureElement} = molstar.lib.structure, plugin = this.viewer.plugin;
     const loci = StructureElement.Loci.fromSchema(structure.obj.data, schema);
     if (StructureElement.Loci.isEmpty(loci)) return;
@@ -1113,7 +1143,7 @@ window.NanoCoFoldResultViewer = class NanoCoFoldResultViewer {
     if (!component) return;
     this.trackLabel(component, label);
     const repr = await plugin.builders.structure.representation.addRepresentation(component, {
-      type, color: "uniform", colorParams: {value: color}, typeParams: {alpha},
+      type, color: "uniform", colorParams: {value: color}, typeParams: sizeFactor == null ? {alpha} : {alpha, sizeFactor},
     });
     if (!this.representations.has(key)) this.representations.set(key, []);
     this.representations.get(key).push(repr);
@@ -1294,10 +1324,10 @@ const NCF_LEGACY_TERMS = Object.freeze({
   "서열 입력의 구조와 hotspot은 예측됩니다. 기본 MSA는 empty이며 외부 서버로 서열을 보내지 않습니다.": "서열 입력의 구조와 결합 부위는 예측됩니다. 기본 MSA는 empty이며 외부 서버로 서열을 보내지 않습니다.",
   "연구자 탐색은 RF2·ESM 사전 탈락을 해제하고 hotspot restraint·랭킹 가중치를 끕니다. design은 1,000개 백본을 생성하고 최대 500개 복합체를 평가합니다. mature는 최대 500개와 WT 대조군을 평가합니다. screen은 입력 라이브러리 전체를 평가합니다. 품질 판정·충돌·개발가능성 경고를 유지하며 결과는 전체 후보를 표시합니다. design 구조 생성은 선택한 hotspot에 조건화됩니다. 후보 수가 늘면 계산 시간도 늘어납니다.": "연구자 탐색은 RF2·ESM 사전 탈락을 해제하고 결합 부위 restraint·랭킹 가중치를 끕니다. design은 1,000개 백본을 생성하고 최대 500개 복합체를 평가합니다. mature는 최대 500개와 WT 대조군을 평가합니다. screen은 입력 라이브러리 전체를 평가합니다. 품질 판정·충돌·개발가능성 경고를 유지하며 결과는 전체 후보를 표시합니다. design 구조 생성은 선택한 결합 부위에 조건화됩니다. 후보 수가 늘면 계산 시간도 늘어납니다.",
   "서로 다른 조건의 점수는 비교 시 개별로 표시합니다. 입력 검토가 확정한 표적·hotspot은 고급 설정으로 덮어쓰지 않습니다.": "서로 다른 조건의 점수는 비교 시 개별로 표시합니다. 입력 검토가 확정한 표적·결합 부위는 고급 설정으로 덮어쓰지 않습니다.",
-  "예측 신뢰도와 지정 위치 충족은 별개입니다. hotspot 접촉 수와 판정을 함께 확인하세요. 동일 엔진·실행 조건 안에서 지표를 비교하세요. 정렬은 탐색 순서이며 엔진을 합친 최종 순위가 아닙니다.": "예측 신뢰도와 지정 결합 부위 충족은 별개입니다. 결합 부위 접촉 수와 판정을 함께 확인하세요. 동일 엔진·실행 조건 안에서 지표를 비교하세요. 정렬은 탐색 순서이며 엔진을 합친 최종 순위가 아닙니다.",
+  "예측 신뢰도와 지정 위치 충족은 별개입니다. hotspot 접촉 수와 판정을 함께 확인하세요. 동일 엔진·실행 조건 안에서 지표를 비교하세요. 정렬은 탐색 순서이며 엔진을 합친 최종 순위가 아닙니다.": "예측 신뢰도와 결합 부위 기준 충족은 별개입니다. 결합 부위 접촉 수와 판정을 함께 확인하세요. 동일 엔진·실행 조건 안에서 지표를 비교하세요. 정렬은 탐색 순서이며 엔진을 합친 최종 순위가 아닙니다.",
   "품질 적격 · hotspot 제외": "품질 적격 · 결합 부위 제외",
   "결합 부위(hotspot) 후필터는 기본 해제입니다. 켜면 미지정·접촉률 미평가·번호 대응 실패·기록 불일치 후보는 표시하지 않습니다. 접촉률만 저장된 이전 결과는 기록된 비율로 필터하며 상세 접촉 수·판정은 미평가로 남습니다. 기존 결과의 적격 판정과 선별 목록은 보존하며, 품질 적격은 기록된 판정에서 hotspot만 제외한 탐색 값입니다.": "결합 부위(hotspot) 후필터는 기본 해제입니다. 켜면 미지정·접촉률 미평가·번호 대응 실패·기록 불일치 후보는 표시하지 않습니다. 접촉률만 저장된 이전 결과는 기록된 비율로 필터하며 상세 접촉 수·판정은 미평가로 남습니다. 기존 결과의 적격 판정과 선별 목록은 보존하며, 품질 적격은 기록된 판정에서 결합 부위만 제외한 탐색 값입니다.",
-  "지정 부위 충족": "지정 결합 부위 충족",
+  "지정 부위 충족": "결합 부위 기준 충족",
   "지정 부위 포함 적격": "지정 결합 부위 포함 적격",
   "핫스팟 접촉 기준 미통과": "결합 부위 접촉 기준 미통과",
   "Hotspot 제외 구간은 한 줄에 시작-끝 이름으로 입력하세요.": "결합 부위 제외 구간은 한 줄에 시작-끝 이름으로 입력하세요.",
@@ -1320,7 +1350,7 @@ const NCF_LEGACY_TERMS = Object.freeze({
   "최소 hotspot 접촉률은 0–100% 사이로 입력하세요.": "최소 결합 부위 접촉률은 0–100% 사이로 입력하세요.",
   "품질 적격 (hotspot 제외)": "품질 적격 (결합 부위 제외)",
   "hotspot 접촉 수": "결합 부위 접촉 수",
-  "지정 위치 충족": "지정 결합 부위 충족",
+  "지정 위치 충족": "결합 부위 기준 충족",
   "신뢰도 점수가 높아도 지정 hotspot에는 접촉하지 않았습니다. 지정 부위 재현 성공으로 해석하지 마세요.": "신뢰도 점수가 높아도 지정 결합 부위에는 접촉하지 않았습니다. 지정 결합 부위 재현 성공으로 해석하지 마세요.",
   "PAE는 참조 구조와의 실측 오차가 아니며 pDockQ2는 실측 DockQ가 아닙니다. 지정 위치 진단은 기존 점수·제외 사유를 바꾸지 않습니다.": "PAE는 참조 구조와의 실측 오차가 아니며 pDockQ2는 실측 DockQ가 아닙니다. 지정 결합 부위 진단은 기존 점수·제외 사유를 바꾸지 않습니다.",
   "신뢰도 · 지정 부위 · 자세 일관성": "신뢰도 · 지정 결합 부위 · 자세 일관성",
@@ -1442,7 +1472,7 @@ const NCF_TRANSLATIONS = Object.freeze({
   "입력·설정·Seed가 같으면 저장된 결과를 사용합니다. 작업 이름만 바꾸면 새 계산을 하지 않습니다. 다시 계산하려면 위 항목을 선택하세요.": "Identical inputs, settings and Seed reuse a saved result. Renaming the analysis does not start a new computation. Select the option above to compute again.",
   "공용 MSA 전송 동의가 해제되어 있습니다. 환경·설치에서 다시 동의하거나 MSA 준비 방식을 캐시·로컬 검색으로 바꿔 입력을 다시 검토하세요.": "Public MSA transfer approval has been revoked. Approve it in Environment & setup, or choose cached or local MSA and review the input again.",
   "공용 MSA는 표적·후보 서열을 api.colabfold.com으로 전송합니다. 처음 한 번 동의하면 다음 분석과 배치에도 적용됩니다. 환경·설치에서 해제할 수 있습니다.": "Public MSA searches send target and candidate sequences to api.colabfold.com. Approve once for future analyses and batches. You can revoke approval in Environment & setup.",
-  "동의는 로그인한 계정에 저장됩니다. 로그인 없는 개인 설치에서는 이 설치에 저장됩니다. 캐시·로컬 MSA는 외부 전송 없이 사용합니다.": "Approval is saved for your signed-in account, or for this installation when using it without login. Cached and local MSA searches do not send sequences externally.",
+  "동의는 계정별로 저장됩니다. 개인용은 브라우저별로 동의하며, 철회하면 이 설치의 모든 개인용 브라우저에서 해제됩니다. 캐시·로컬 MSA는 외부 전송 없이 사용합니다.": "Consent is saved per account. Personal mode requires approval per browser. Revoking it clears all personal browser approvals for this installation. Cached and local MSA searches do not send sequences externally.",
   "해제한 뒤 새 입력을 검토하면 전송이 차단됩니다. 이미 제출한 분석은 작업·로그에서 취소하세요.": "After revoking approval, new input reviews block public MSA transfers. Cancel already submitted analyses in Jobs & logs.",
   "캐시·로컬 MSA는 외부 전송 없이 사용합니다. 동의 해제는 이후 입력 검토에 적용하며, 이미 제출한 분석은 별도로 취소하세요.": "Cached and local MSA searches do not send sequences externally. Revocation applies to subsequent input reviews. Cancel already submitted analyses separately.",
   "초안 입력을 복원했습니다. 구조 파일을 다시 선택하고 입력을 확인하세요. 저장된 MSA 동의와 환경 확인 기록은 유지됩니다.": "Draft restored. Reselect structure files and review the input. Saved MSA approval and environment checks are retained.",
@@ -1720,6 +1750,8 @@ const NCF_TRANSLATIONS = Object.freeze({
   "미확정": "Not yet determined",
   "생성기별 백본 요청 수입니다. 백본당 제안 서열 수와 후속 평가 수는 입력 검토에서 확인하세요.": "Requested backbones per generator. Check proposed sequences per backbone and follow-up evaluation limits during input review.",
   "Seed는 난수 초기값입니다. 후보 수가 아닙니다. 엔진별로 가져온 개별 설정은 유지합니다.": "Seed is the random starting value, separate from candidate counts. Imported settings for individual engines are kept.",
+  "UniProt FASTA 응답 길이가 100,000바이트를 초과했습니다.": "The UniProt FASTA response exceeded 100,000 bytes.",
+  "Seed는 0–2147483647 정수를 입력하세요.": "Enter an integer seed from 0 to 2147483647.",
   "Seed는 0–4294967295 정수를 입력하세요.": "Enter an integer seed from 0 to 4294967295.",
   "계획 미확정 · 입력과 적용 설정을 확인하세요.": "Plan not yet determined · Review the inputs and applied settings.",
   "변이 후보 최대 {0}개 × 엔진 {1}개 = 최대 {2}모델 · WT 제외.": "Up to {0} variant candidates × {1} engines = up to {2} models · WT excluded.",
@@ -1861,7 +1893,7 @@ const NCF_TRANSLATIONS = Object.freeze({
   "결합 부위 접촉률은 지정 잔기에 예측상 접촉하는 비율입니다. 알려진 전체 에피토프·같은 자세·실제 결합의 검증은 아닙니다.": "Binding-site contact fraction is the fraction of specified residues with predicted contacts. It does not establish a complete known epitope, the same pose, or actual binding.",
   "개발가능성 경고(dev_severe): free Cys, N-글리코실화 서열, CDR 탈아미드/이성화, CDR 소수성 패치.": "Developability warnings (dev_severe): free cysteine, N-glycosylation motifs, CDR deamidation/isomerization, and hydrophobic CDR patches.",
   "구조 기반 지표는 상대 순위용입니다. 최종 판단은 SPR/BLI 실험으로 수행하세요.": "Structure-based metrics support relative ranking. Make final decisions using SPR/BLI experiments.",
-  "예측 신뢰도는 ipTM·ipSAE 및 실행 당시 기록 적격, 지정 결합 부위 충족은 결합 부위 접촉, 자세 일관성은 동일 후보의 엔진별 자세와 설계·재예측 일치를 뜻합니다. 탐색적 검토 우선순위는 이 기록을 함께 확인하는 값이며 기존 적격·선별 기록을 변경하지 않습니다.": "Prediction confidence refers to ipTM, ipSAE and recorded eligibility; specified binding-site support refers to binding-site contacts; pose consistency refers to agreement of the same candidate across engines and between designed and repredicted structures. Exploratory review priority considers these records together and does not change original eligibility or selection records.",
+  "예측 신뢰도는 ipTM·ipSAE 및 실행 당시 기록 적격, 결합 부위 기준 충족은 결합 부위 접촉, 자세 일관성은 동일 후보의 엔진별 자세와 설계·재예측 일치를 뜻합니다. 탐색적 검토 우선순위는 이 기록을 함께 확인하는 값이며 기존 적격·선별 기록을 변경하지 않습니다.": "Prediction confidence refers to ipTM, ipSAE and recorded eligibility; specified binding-site support refers to binding-site contacts; pose consistency refers to agreement of the same candidate across engines and between designed and repredicted structures. Exploratory review priority considers these records together and does not change original eligibility or selection records.",
   "캐시된 MSA가 없습니다: [local path] 서열만 입력으로 단일서열 모드(msa=empty)로 진행합니다. 정확도를 높이려면 structure.msa.backend=colabfold_search 로 MSA를 먼저 생성하세요.": "No cached MSA is available: [local path]. Continuing with the input sequence alone (msa=empty). To use an MSA, generate it first with structure.msa.backend=colabfold_search.",
   "structure.provider는 boltz2, boltz, chai1, none, sequence, mock 중 하나여야 합니다.": "structure.provider must be one of boltz2, boltz, chai1, none, sequence or mock.",
   "report.viewer는 3dmol 또는 none이어야 합니다.": "report.viewer must be 3dmol or none.",
@@ -1972,6 +2004,21 @@ const NCF_TRANSLATIONS = Object.freeze({
   "처음 한 번 · 실행 환경 확인": "First time · Check your environment",
   "선택한 분석에 필요한 GPU·프로그램·모델 파일을 확인합니다. 단백질 구조 예측은 시작하지 않습니다.": "Check the GPU, software, and model files needed for your analysis. This does not start protein structure prediction.",
   "확인할 분석": "Analysis to check",
+  "진단 요약": "Diagnostic summary",
+  "RCSB 구조 파일 대신 웹페이지가 반환됐습니다.": "A web page was returned instead of the RCSB structure file.",
+  "UniProt FASTA 응답 길이가 올바르지 않습니다. 다시 조회하세요.": "Incomplete UniProt FASTA response. Try again.",
+  "순위 보류 · 엔진별로 저장된 표의 순서입니다. 상위 후보 목록이 아닙니다.": "Ranking on hold. Rows follow the saved order within each engine.",
+  "MOCK · 연습용 가상 데이터입니다. 실제 예측 및 발주에 사용할 수 없습니다.": "MOCK · Practice data only. Do not use as predictions or for orders.",
+  "연습용 가상 결과만 만듭니다. 계속할까요?": "Generate practice data only. Continue?",
+  "대기열 상태를 확인할 수 없습니다. 다시 제출하지 말고 서버 관리자에게 문의하세요.": "Queue status unavailable. Contact the server administrator before resubmitting.",
+  "환경 확인 실행이 10분을 초과했습니다. 실행 로그를 확인하고 환경 확인을 다시 시작하세요.": "The environment check exceeded 10 minutes. Review the log, then restart the check.",
+  "텍스트 파일을 UTF-8로 저장한 뒤 다시 열어 주세요.": "Save the text file as UTF-8 and reopen it.",
+  "DNA 서열로 보입니다. 단백질 서열이 맞는 경우에만 --confirm-protein 옵션을 추가하세요.": "This looks like DNA. Use --confirm-protein only if it is a protein sequence.",
+  "DNA 서열로 보입니다. 아미노산 서열을 확인하세요.": "This looks like DNA. Check the amino acid sequence.",
+  "FASTA 이름은 공백 없이 입력하세요. 단어 사이는 _로 연결하세요.": "Use underscores instead of spaces in FASTA names.",
+
+  "텍스트 파일 저장": "Save text file",
+  "서열·계정·내부 주소는 제외합니다. 자동 전송하지 않습니다.": "Sequences, accounts and internal addresses are excluded. Nothing is sent automatically.",
   "환경 확인 시작": "Check environment",
   "환경 다시 확인": "Check again",
   "분석 준비하기": "Prepare analysis",
@@ -2033,7 +2080,7 @@ const NCF_TRANSLATIONS = Object.freeze({
   "최소 hotspot 접촉률은 0–100% 사이로 입력하세요.": "Enter a minimum hotspot contact fraction between 0 and 100%.",
   "품질 적격 (hotspot 제외)": "Quality-eligible (excluding hotspots)",
   "hotspot 접촉 수": "Hotspot contacts",
-  "지정 위치 충족": "Requested position satisfied",
+  "지정 위치 충족": "Binding site criteria met",
   "신뢰도 점수가 높아도 지정 hotspot에는 접촉하지 않았습니다. 지정 부위 재현 성공으로 해석하지 마세요.": "The requested hotspots were not contacted despite high confidence. Do not interpret this as successful reproduction of the requested hotspots.",
   "PAE는 참조 구조와의 실측 오차가 아니며 pDockQ2는 실측 DockQ가 아닙니다. 지정 위치 진단은 기존 점수·제외 사유를 바꾸지 않습니다.": "PAE is not measured error against a reference structure; pDockQ2 is not measured DockQ. Site diagnostics do not alter the existing scores or exclusion reasons.",
   "신뢰도 · 지정 부위 · 자세 일관성": "Confidence · Requested hotspot · Pose consistency",
@@ -2356,7 +2403,7 @@ const NCF_TRANSLATIONS = Object.freeze({
   "확인한 중간 파일 삭제": "Delete the reviewed intermediate files",
   "비교 실행": "Comparison run",
   "조건·결과 나란히 비교": "Compare settings & results side by side",
-  "예측 신뢰도와 지정 결합 부위 충족은 별개입니다. 결합 부위 접촉 수와 판정을 함께 확인하세요. 동일 엔진·실행 조건 안에서 지표를 비교하세요. 정렬은 탐색 순서이며 엔진을 합친 최종 순위가 아닙니다.": "Prediction confidence and contact with the requested hotspots are separate. Check hotspot contact counts and assessments together. Compare metrics within the same engine and run conditions. Sorting is an exploration order, not a combined ranking across engines.",
+  "예측 신뢰도와 결합 부위 기준 충족은 별개입니다. 결합 부위 접촉 수와 판정을 함께 확인하세요. 동일 엔진·실행 조건 안에서 지표를 비교하세요. 정렬은 탐색 순서이며 엔진을 합친 최종 순위가 아닙니다.": "Prediction confidence and contact with the requested hotspots are separate. Check hotspot contact counts and assessments together. Compare metrics within the same engine and run conditions. Sorting is an exploration order, not a combined ranking across engines.",
   "후보 검색": "Search candidates",
   "ID, 서열, 제외 사유": "ID, sequence, or exclusion reason",
   "적격 판정": "Eligibility basis",
@@ -2439,8 +2486,8 @@ const NCF_TRANSLATIONS = Object.freeze({
   "설치·점검은 작업 탭에서 다운로드 진행과 로그를 확인합니다. 실패한 필수 엔진이 있으면 실제 분석을 시작하지 않습니다.": "Monitor installation and checks in the Jobs tab for download progress and logs. Real analyses are blocked if a required engine fails its checks.",
   "시작 안내": "Getting started",
   "작업 공간:": "Workspace:",
-  "nanocofold init --workspace ~/nanocofold-workspace nanocofold setup --workspace ~/nanocofold-workspace --profile all nanocofold setup --workspace ~/nanocofold-workspace --profile colabfold nanocofold setup --workspace ~/nanocofold-workspace --profile opendde nanocofold serve --workspace ~/nanocofold-workspace --no-browser # 연구자 PC에서: ssh -L 8765:127.0.0.1:8765 USER@GPU_HOST": "nanocofold init --workspace ~/nanocofold-workspace nanocofold setup --workspace ~/nanocofold-workspace --profile all nanocofold setup --workspace ~/nanocofold-workspace --profile colabfold nanocofold setup --workspace ~/nanocofold-workspace --profile opendde nanocofold serve --workspace ~/nanocofold-workspace --no-browser # On the researcher PC: ssh -L 8765:127.0.0.1:8765 USER@GPU_HOST",
-  "접속 주소: http://127.0.0.1:8765 · 파일과 결과는 계산 호스트에 보관됩니다.": "Address: http://127.0.0.1:8765 · Files and results stay on the compute host.",
+  "nanocofold init --workspace ~/nanocofold-workspace nanocofold setup --workspace ~/nanocofold-workspace --profile all nanocofold setup --workspace ~/nanocofold-workspace --profile colabfold nanocofold setup --workspace ~/nanocofold-workspace --profile opendde nanocofold serve --workspace ~/nanocofold-workspace --no-browser # 연구자 PC에서: ssh -L 18765:127.0.0.1:18765 USER@GPU_HOST": "nanocofold init --workspace ~/nanocofold-workspace nanocofold setup --workspace ~/nanocofold-workspace --profile all nanocofold setup --workspace ~/nanocofold-workspace --profile colabfold nanocofold setup --workspace ~/nanocofold-workspace --profile opendde nanocofold serve --workspace ~/nanocofold-workspace --no-browser # On the researcher PC: ssh -L 18765:127.0.0.1:18765 USER@GPU_HOST",
+  "터미널에 표시된 전체 주소로 접속하세요. 파일과 결과는 계산 호스트에 보관됩니다.": "Open the full URL shown in the terminal. Files and results stay on the compute host.",
   "로컬 자산 · 전체 후보 보존 · 예측 점수는 실험 검증과 함께 해석하세요.": "Local assets · All candidates included",
   "pDockQ2 (최소)": "pDockQ2 (minimum)",
   "PAE 행 표적·열 VHH (Å)": "PAE rows: target · columns: VHH (Å)",
@@ -2472,7 +2519,7 @@ const NCF_TRANSLATIONS = Object.freeze({
   "ESM 서열 prior (친화도 아님)": "ESM sequence prior (not affinity)",
   "배치 상대 종합점수": "Batch-relative composite score",
   "충돌 원자쌍": "Clashing atom pairs",
-  "지정 결합 부위 충족": "Requested position satisfied",
+  "결합 부위 기준 충족": "Binding site criteria met",
   "지정 결합 부위 포함 적격": "Eligibility including requested hotspots",
   "동일 후보 자세 일치": "Pose agreement for the same candidate",
   "자세 일치 엔진 수": "Pose-supporting engines",
@@ -3649,7 +3696,7 @@ const NCF_TRANSLATIONS = Object.freeze({
   "엔진별 표의 순위와 종합점수는 기록된 엔진 안에서만 비교합니다. 엔진 간 점수를 합산하거나 통합 순위를 만들지 않습니다. RF·BG 별칭은 후보를 찾기 위한 표시명이며 원본 ID와 수치는 보존됩니다.": "Compare ranks and composite scores only within the recorded engine. Scores are not combined into a cross-engine ranking. RF/BG aliases help locate candidates; original IDs and values are preserved.",
   "예": "Yes",
   "예측 신뢰도": "Prediction confidence",
-  "예측 신뢰도와 지정 결합 부위 충족은 별개입니다. 결합 부위 미접촉·미지정·미평가를 구분합니다. PAE는 참조 구조와의 실측 거리 오차가 아니며 pDockQ2는 실측 DockQ가 아닙니다. 지정 결합 부위 진단은 기존 점수와 선별 기록을 바꾸지 않습니다.": "Prediction confidence and satisfaction of the specified binding site are separate. Distinguish no contact, no specified site, and no assessment. PAE is not a measured distance error against a reference structure, and pDockQ2 is not measured DockQ. Binding-site diagnostics do not change existing scores or selection records.",
+  "예측 신뢰도와 결합 부위 기준 충족은 별개입니다. 결합 부위 미접촉·미지정·미평가를 구분합니다. PAE는 참조 구조와의 실측 거리 오차가 아니며 pDockQ2는 실측 DockQ가 아닙니다. 지정 결합 부위 진단은 기존 점수와 선별 기록을 바꾸지 않습니다.": "Prediction confidence and satisfaction of the specified binding site are separate. Distinguish no contact, no specified site, and no assessment. PAE is not a measured distance error against a reference structure, and pDockQ2 is not measured DockQ. Binding-site diagnostics do not change existing scores or selection records.",
   "예측 엔진 버전·가중치·실행 출처": "Prediction engine versions, weights, and runtime provenance",
   "예측 전 미선정 후보는 모델 평가 미완료 수에 합산하지 않습니다.": "Candidates not selected before prediction are not counted as incomplete model assessments.",
   "와": "and",
@@ -4663,13 +4710,18 @@ button.ncf-metric-help:focus-visible{outline:2px solid #176b68;outline-offset:2p
     const side=z=>z>top?1:z<bottom?-1:0;
     out.boundary=[bottom,top];out.outerZ=positive?top:bottom;
     out.intrusion=m.B.filter(r=>side(tmFit(r.ca)[2])===0).length;
+    // Cα traces still have a membrane frame even without heavy-atom contacts.
+    Object.defineProperty(out,'planeTransform',{value:tmFit});
     const sideOf=([i])=>side(tmFit(m.A[i].ca)[2])*(positive?1:-1);
     if(m.diagnostics.contacts==null)return;
     out.exteriorPairs=m.contacts.filter(x=>sideOf(x)===1).length;
     out.interiorPairs=m.contacts.filter(x=>sideOf(x)===-1).length;
-    if(m.cdr&&m.sites.size)out.exteriorCdrSitePairs=m.contacts.filter(([i,j])=>
-      m.sites.has(i)&&m.cdr.has(m.B[j].label)&&sideOf([i])===1&&side(tmFit(m.B[j].ca)[2])===(positive?1:-1)).length;
-    Object.defineProperty(out,'planeTransform',{value:tmFit});
+    if(m.cdr&&m.sites.size) {
+      const pairs=m.contacts.filter(([i,j])=>m.sites.has(i)&&m.cdr.has(m.B[j].label)&&
+        sideOf([i])===1&&side(tmFit(m.B[j].ca)[2])===(positive?1:-1));
+      out.exteriorCdrSitePairs=pairs.length;
+      out.exteriorCdrSites=[...new Set(pairs.map(([i])=>i+1))].sort((a,b)=>a-b);
+    }
   }
   function compare(m,ref,options={}) {
     const chains=[...ref.chains.values()], possible=chains.filter(c=>!options.target||c.id===options.target)
@@ -4687,7 +4739,7 @@ button.ncf-metric-help:focus-visible{outline:2px solid #176b68;outline-offset:2p
       siteRmsd:site.length===m.sites.size?rms(site,transform):null,binderRmsd:null,
       siteShared:null,siteNative:null,siteRecovery:null,sitePartner:null,
       fnat:null,dockQ:null,iRmsd:null,lRmsd:null,nativePairs:null,recovered:null,predictedPairs:null,
-      referenceAlpha:null,spanRmsd:null,boundary:null,intrusion:null,exteriorPairs:null,interiorPairs:null,exteriorCdrSitePairs:null};
+      referenceAlpha:null,spanRmsd:null,boundary:null,intrusion:null,exteriorPairs:null,interiorPairs:null,exteriorCdrSitePairs:null,exteriorCdrSites:null};
     if(b) {
       out.binderRmsd=rms(b.rows.map(([i,r])=>[m.B[i].ca,r.ca]),transform);
       complexMetrics(out,t.rows.map(([i])=>m.A[i]),b.rows.map(([i])=>m.B[i]),t.rows.map(([,r])=>r),b.rows.map(([,r])=>r));
@@ -4950,6 +5002,10 @@ globalThis.NanoCoFoldWorkbook=CatalogWorkbook;
 .ncf-panel .ncf-scroll tr>:first-child{position:sticky;left:0;text-align:left;min-width:120px;max-width:145px;white-space:normal;overflow-wrap:anywhere;z-index:1}
 .ncf-panel .ncf-scroll thead tr>:first-child{z-index:3}
 .ncf-panel .ncf-scroll td.ncf-best{background:#dff4ed;color:#004c43;font-weight:700}
+.ncf-panel .ncf-slab{margin:12px 0;padding:10px 12px;background:#f0f7f7;border-inline-start:3px solid #087771;word-break:keep-all;overflow-wrap:anywhere}
+.ncf-panel .ncf-slab p{margin:4px 0;line-height:1.5}
+.ncf-panel .ncf-slab>div,.ncf-panel .ncf-slab details>div{border-top:1px solid #cedfe2;margin-top:8px;padding-top:8px}
+.ncf-panel .ncf-slab summary{cursor:pointer;padding:9px 0;color:#095f59}
 .ncf-panel .ncf-canvas{position:relative;overflow:hidden;width:100%;height:clamp(300px,50vh,620px);border:1px solid #d6e3eb;box-sizing:border-box}
 .ncf-panel .ncf-error{color:#953717}
 @media(max-width:480px){.ncf-panel>.ncf-body{padding:0 9px 10px}.ncf-panel .ncf-line>label{flex-basis:100%}.ncf-panel .ncf-scroll tr>:first-child{min-width:87px;max-width:98px}}
@@ -4977,7 +5033,8 @@ globalThis.NanoCoFoldWorkbook=CatalogWorkbook;
   }
   const na=()=>t('미평가','Not assessed');
   const seedLabel=m=>m.configuredSeed!=null?t('설정값 ','Configured ')+m.configuredSeed:m.seed;
-  const modelLabel=m=>({chai1:'Chai-1',boltz2:'Boltz-2',opendde:'OpenDDE',colabfold:'ColabFold'}[m.engine]||m.engine||'—')+' · '+(seedLabel(m)??'—');
+  const engineLabel=m=>({chai1:'Chai-1',boltz2:'Boltz-2',opendde:'OpenDDE',colabfold:'ColabFold'}[m.engine]||m.engine||'—');
+  const modelLabel=m=>engineLabel(m)+' · '+(seedLabel(m)??'—');
   const display=v=>v==null?na():Array.isArray(v)?(v.join(', ')||t('없음','None')):typeof v==='number'&&!Number.isInteger(v)?v.toFixed(3):String(v);
   const metrics=()=>({
     siteRecovery:t('표적 접촉 위치 회복률','Target footprint recovery'),siteShared:t('공통 접촉 위치 수','Shared positions'),siteNative:t('참조 접촉 위치 수','Reference positions'),sitePartner:t('참조 상대 체인','Reference partner'),
@@ -4992,10 +5049,11 @@ globalThis.NanoCoFoldWorkbook=CatalogWorkbook;
     insideSequencePairs:t('내측 구간 쌍','Interior segment pairs'),tmPairs:t('막관통 구간 쌍','TM segment pairs'),
     intrusion:t('막 내부 VHH Cα 수','VHH Cα in slab'),exteriorPairs:t('막 외측 쌍','Exterior pairs'),
     interiorPairs:t('막 내측 쌍','Interior pairs'),exteriorCdrSitePairs:t('막 외측 CDR·관심 부위 쌍','Exterior CDR–site pairs'),
+    exteriorCdrSites:t('막 바깥에서 CDR이 닿은 관심 잔기','Exterior sites touched by CDRs'),
     jaccard:t('접촉 위치 일치도','Contact Jaccard')
   });
   const refKeys=['targetRmsd','siteRmsd','binderRmsd','fnat','dockQ','recovered','nativePairs','siteRecovery','siteShared','siteNative','sitePartner','targetCount','siteCount','binderCount','iRmsd','lRmsd'];
-  const tmKeys=['spanRmsd','referenceAlpha','intrusion','exteriorPairs','interiorPairs','exteriorCdrSitePairs'];
+  const tmKeys=['spanRmsd','referenceAlpha','intrusion','exteriorPairs','interiorPairs','exteriorCdrSitePairs','exteriorCdrSites'];
   const modelKeys=['cdrSites','cdrPairs','frameworkPairs','cdrFraction','contacts'];
   const zoneKeys=['alpha','outsideSequencePairs','insideSequencePairs','tmPairs'];
   const poseKeys=['targetRmsd','binderRmsd','jaccard'];
@@ -5124,7 +5182,7 @@ globalThis.NanoCoFoldWorkbook=CatalogWorkbook;
           // them separate from molecular chains and the metric calculations.
           const points=ref.boundary.map(p=>({name:'GLY',atoms:new Map([['CA',p]])}));
           const plane=await v.load(coordinates(points,[],p=>p),'pdb','Membrane');
-          await v.component(plane,{},'slab','Membrane',0x699ec1,'spacefill',0.24);
+          await v.component(plane,{},'slab','Membrane',0x5087a6,'spacefill',0.15,0.3);
           layer('slab',t('막 경계','Membrane planes'),0x699ec1);
         }
         if(stale())return;
@@ -5136,7 +5194,22 @@ globalThis.NanoCoFoldWorkbook=CatalogWorkbook;
           const box=item.querySelector('input'),old=box.onchange;
           box.onchange=()=>{old();apply().catch(()=>{status.textContent=reason('viewer');});};
         }
-        await apply();await v.fit();if(stale())return;
+        await apply();if(stale())return;
+        const actions=row(button(t('전체 보기','Fit all'),()=>v.fit()));
+        if(comparison?.boundary){
+          const sign=Math.sign(comparison.outerZ);
+          const sideView=()=>{
+            if(stale())return;
+            mol.plugin.canvas3d.setProps({camera:{mode:'orthographic'}});
+            mol.plugin.canvas3d.requestCameraReset({durationMs:0,snapshot:(scene,camera)=>{
+              const {center,radius}=scene.boundingSphereVisible;
+              return camera.getInvariantFocus(center,radius,[0,0,sign],[0,sign,0]);
+            }});
+          };
+          actions.prepend(button(t('막 옆에서 보기','Membrane side view'),sideView));
+          sideView();
+        }else await v.fit();
+        if(stale())return;
         const png=button(t('고해상도 PNG','High-resolution PNG'),async()=>{
           png.disabled=true;
           try {
@@ -5147,14 +5220,37 @@ globalThis.NanoCoFoldWorkbook=CatalogWorkbook;
             const link=node('a');link.download='structure_comparison.png';link.href=url;link.click();
           }catch{status.textContent=reason('viewer');}finally{png.disabled=false;}
         });
-        controls.append(row(...items),row(button(t('전체 보기','Fit all'),()=>v.fit()),png));
-        status.textContent=comparison?.boundary?t('막관통 구간 정렬 · 반투명 점은 막 경계입니다.','TM fit · translucent points mark the membrane.'):t('표적 Cα 정렬 · 흐린 색은 표적, 진한 색은 VHH입니다.','Target Cα fit · light target, solid VHH.');
+        actions.append(png);
+        controls.append(row(...items),actions);
+        status.textContent=comparison?.boundary?t('옆에서 보면 막 바깥이 위쪽입니다. 점은 막 경계입니다.','Side view places the exterior at the top. Dots mark the membrane boundaries.'):t('표적 Cα 정렬 · 흐린 색은 표적, 진한 색은 VHH입니다.','Target Cα fit · light target, solid VHH.');
       }catch{if(!stale()){clear();status.textContent=reason('viewer');}}
     }
     const drawButton=button(t('3D 겹쳐 보기','Overlay in 3D'),draw);
     picker.onchange=()=>{clear();status.textContent='';};
     picker.append(row(drawButton));status.setAttribute('role','status');
     host.append(picker,controls,status,viewport);
+  }
+  function membraneSummary(host,d){
+    if(!d.comparisons.some(r=>r.boundary))return;
+    const box=node('section',null,'ncf-slab'),more=node('details'),limit=4;
+    box.append(node('strong',t('막과의 위치','Position relative to the membrane')),
+      node('p',t('두 잔기의 Cα가 모두 막 바깥에 있는 접촉을 따로 표시합니다.','Exterior contacts have both Cα atoms outside the membrane.')));
+    for(const [i,r] of d.comparisons.entries()){
+      const m=d.models[r.prediction],item=node('div');
+      const name=engineLabel(m)+' · Seed '+(seedLabel(m)??'—');
+      item.append(node('strong',name+' · '+d.references[r.reference].name+
+        (d.references[r.reference].frames>1?t(' 모델 ',' model ')+r.model:'')));
+      const inside=r.intrusion==null?na():r.intrusion+' / '+m.binderLength;
+      if(m.sitePositions?.length)item.append(node('p',t('CDR이 닿은 관심 잔기 ','Sites touched by CDRs ')+display(m.cdrSites)+
+        t(' · 그중 막 바깥 ',' · Exterior sites ')+display(r.exteriorCdrSites)));
+      item.append(node('p',t('막 안의 VHH 잔기 ','VHH residues in membrane ')+inside));
+      (i<limit?box:more).append(item);
+    }
+    if(d.comparisons.length>limit){
+      more.prepend(node('summary',t('나머지 비교 보기','Show remaining comparisons')+' ('+(d.comparisons.length-limit)+')'));
+      box.append(more);
+    }
+    host.append(box);
   }
   function render(host,result,signal){
     const d=result.checkpoint,labels=metrics(),tm=d.settings.kind==='membrane';
@@ -5174,6 +5270,7 @@ globalThis.NanoCoFoldWorkbook=CatalogWorkbook;
       host.append(errors);
     }
     if(d.comparisons.length) {
+      if(tm)membraneSummary(host,d);
       heading(t('참조 구조와 비교','Reference comparison'));
       p(t('RMSD가 작을수록 위치가 가깝습니다. 접촉 회복률과 DockQ는 높을수록 참조와 비슷합니다.','Lower RMSD means closer positions. Higher contact recovery and DockQ mean greater agreement.'));
       const keys=[...refKeys,...(tm?tmKeys:[])];
@@ -5447,6 +5544,7 @@ function refreshMetricCaptions(records, mode) {
 }
 function developabilityReviewOnly(row) {
   const reasons = Array.isArray(row?.exclusion_reasons) ? row.exclusion_reasons : String(row?.exclusion_reason || "").split(";").filter(Boolean);
+  if (reasons.length && reasons.every(code => code === "developability_unassessed")) return true;
   return row?.dev_assessment_policy === "sequence_liability_screen_v2" && row.dev_assessment_status === "review_required" && reasons.length > 0 && reasons.every(code => code === "developability_review_required");
 }
 function referenceControl(row) {
@@ -5466,6 +5564,7 @@ const state = {
   diagnostic: null,
   environment: null,
   environmentJob: null,
+  environmentListKey: null,
   environmentTarget: null,
   environmentRequest: 0,
   environmentKey: null,
@@ -5672,6 +5771,8 @@ function notice(message, error = false) {
   $("notice").className = error ? "error" : "";
 }
 async function api(path, body, {timeoutMs = 0, readOnly = false} = {}) {
+  const started = Date.now();
+  let http, invalidJSON = false, errorData;
   const controller = timeoutMs ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
@@ -5681,22 +5782,35 @@ async function api(path, body, {timeoutMs = 0, readOnly = false} = {}) {
       ...(controller ? {signal: controller.signal} : {}),
       ...(body === undefined ? {} : {body: JSON.stringify(body)}),
     });
+    http = response.status;
     if (!response.ok) {
       let data;
       try { data = await response.json(); } catch { data = {error: response.statusText}; }
-      const error = Error(data.error || JSON.stringify(data.detail) || response.statusText);
+      errorData = data;
+      const error = Error(data.network?.[globalThis.I18N?.language] || data.error || JSON.stringify(data.detail) || response.statusText);
       error.responseRejected = true;
       error.httpStatus = response.status;
       throw error;
     }
-    return await response.json();
+    try { return await response.json(); }
+    catch (error) { invalidJSON = error instanceof SyntaxError; throw error; }
   } catch (error) {
-    if (error.responseRejected) throw error;
+    let entry;
+    try {
+      entry = globalThis.NCFSupport?.observe(path, started, http, controller?.signal.aborted, invalidJSON, errorData,
+        body !== undefined && !readOnly);
+    } catch { /* A diagnostic must never change submission handling. */ }
+    if (error.responseRejected) {
+      if (entry) error.supportEntry = entry;
+      throw error;
+    }
     // A missing mutation response cannot tell us whether the server accepted it.
     // Never replay a POST here; the next request is an ordinary status read.
-    throw Error(body === undefined || readOnly
+    const reported = Error(body === undefined || readOnly
       ? "상태 응답이 지연되고 있습니다. 연결이 복구되면 현재 상태를 다시 확인합니다."
       : "처리 상태를 확인하지 못했습니다. 작업·로그를 새로고침해 현재 상태를 확인하세요.");
+    if (entry) reported.supportEntry = entry;
+    throw reported;
   } finally {
     if (timer !== null) clearTimeout(timer);
   }
@@ -5820,7 +5934,15 @@ function view(name, remember = true) {
   }
   if (name === "batch") refreshBatchHistory().catch(e => notice(e.message, true));
   if (name === "jobs") refreshJobs();
-  if (name === "results") refreshResults();
+  if (name === "results") {
+    refreshResults();
+    // Deep links can finish drawing while the report is still hidden.
+    if (globalThis.Plotly?.Plots?.resize) requestAnimationFrame(() => {
+      for (const chart of document.querySelectorAll("#view-results .chart.js-plotly-plot")) {
+        if (chart.clientWidth && chart.isConnected) Plotly.Plots.resize(chart).catch(() => {});
+      }
+    });
+  }
   if (name === "catalog") ($("catalog-candidate-panel").hidden ? refreshCatalog() : refreshVhhTable()).catch(e => notice(e.message, true));
 }
 const bytesLabel = value => value === null || value === undefined ? "미측정" :
@@ -6089,16 +6211,21 @@ function inputSettings(forPlan = false) {
     cfg = merge(cfg, {complex:{msa_source:$("novice-msa").value}});
   }
   const effectiveMsa = merge(state.planningDefaults || {}, cfg);
+  if ($("mode").value !== "complex") {
+    const provider = $("input-kind")?.value === "fasta" ? $("provider")?.value
+      : $("input-preparation")?.value === "sequence_prediction" ? $("prediction-provider")?.value : null;
+    if (provider) effectiveMsa.structure = merge(effectiveMsa.structure, {provider});
+  }
   const publicMsa = !simulated && usesPublicMsa(effectiveMsa);
 
   if (publicMsa) cfg.screen = merge(cfg.screen || {}, {allow_public_msa_server: $("novice-consent").checked});
   if (effectiveMsa.structure?.provider === "chai1" && effectiveMsa.structure?.chai1?.msa_mode === "msa")
     cfg.structure = merge(cfg.structure, {allow_public_msa_server: !simulated && $("novice-consent").checked});
   const enteredSeed = $("seed").value;
-  if ($("seed").validity?.badInput) throw Error("Seed는 0–4294967295 정수를 입력하세요.");
+  if ($("seed").validity?.badInput) throw Error("Seed는 0–2147483647 정수를 입력하세요.");
   const effectiveSeed = enteredSeed === "" ? cfg.run?.seed ?? state.planningDefaults?.run?.seed ?? 42 : Number(enteredSeed);
-  if (!Number.isSafeInteger(effectiveSeed) || effectiveSeed < 0 || effectiveSeed >= 2 ** 32)
-    throw Error("Seed는 0–4294967295 정수를 입력하세요.");
+  if (!Number.isSafeInteger(effectiveSeed) || effectiveSeed < 0 || effectiveSeed >= 2 ** 31)
+    throw Error("Seed는 0–2147483647 정수를 입력하세요.");
   for (const id of ["candidate-limit", "design-count"]) {
     if (id === "design-count" && $("mode").value !== "design") continue;
     if (id === "candidate-limit" && !["design", "mature"].includes($("mode").value)) continue;
@@ -6125,6 +6252,11 @@ function inputSettings(forPlan = false) {
   inputBudgetSeconds();
   if (!forPlan && publicMsa && !$("novice-consent").checked)
     throw fieldError("공용 MSA를 사용하려면 서열 전송에 처음 한 번 동의하세요.", "novice-consent");
+  // The visible single-engine selector follows imports and JSON edits. A
+  // later user selection must not be silently undone by the imported JSON.
+  const selected = $("screen-engine").value;
+  if ($("mode").value === "complex" && cfg.complex && !cfg.complex.comparison_engines && !small)
+    cfg.complex.engine = selected || cfg.complex.engine;
   return merge(cfg, {
     run: {
       mode: $("mode").value,
@@ -6134,7 +6266,7 @@ function inputSettings(forPlan = false) {
       analysis_preset: $("analysis-preset").value,
     },
     screen: cfg.screen?.comparison?.enabled ? {} : {
-      engine: advanced.screen?.engine || $("screen-engine").value,
+      engine: selected || advanced.screen?.engine,
       // The server resolves the selected engine using its registered installation.
     },
   });
@@ -6205,7 +6337,7 @@ function resetMutationControls() {
 function noviceComplexSettings(cfg) {
   const current = cfg.complex || {}, small = $("analysis-preset").value === "small-four-v1";
   const engines = small ? cfg.screen?.comparison?.engines : current.comparison_engines;
-  if (!engines) return {...current, engine: current.engine || $("screen-engine").value,
+  if (!engines) return {...current, engine: $("screen-engine").value || current.engine,
     seeds: current.seeds || [cfg.run?.seed ?? 42]};
   const source = small ? cfg.screen?.colabfold?.msa_source : current.msa_source ?? cfg.screen?.colabfold?.msa_source;
   if (!source) throw Error("복합체 비교에 사용할 MSA 준비 방식을 선택하세요.");
@@ -6336,13 +6468,22 @@ function applyAnalysisSettings(cfg) {
   $('advanced').value = JSON.stringify(cfg, null, 2);
   const savedPreset = cfg.run?.analysis_preset;
   $('analysis-preset').value = [...($('analysis-preset').options || [])].some(o=>o.value === savedPreset) ? savedPreset : 'standard';
-  for (const n of document.querySelectorAll('[data-novice-engine]')) n.checked = (cfg.screen?.comparison?.engines || cfg.complex?.comparison_engines || []).includes(n.value);
+  const complex = cfg.run.mode === "complex";
+  const engines = complex ? cfg.complex?.comparison_engines : cfg.screen?.comparison?.engines;
+  for (const n of document.querySelectorAll('[data-novice-engine]')) n.checked = (engines || []).includes(n.value);
+  const msa = complex ? cfg.complex?.msa_source : cfg.screen?.colabfold?.msa_source;
+  if (msa && $("novice-msa")) $("novice-msa").value = msa;
+  if ($("mature-compare-engines"))
+    $("mature-compare-engines").checked = cfg.run.mode === "mature" && cfg.screen?.comparison?.enabled === true;
+  if (["chai1", "boltz2"].includes(cfg.structure?.provider)) {
+    for (const id of ["provider", "prediction-provider"]) if ($(id)) $(id).value = cfg.structure.provider;
+  }
   for (const id of ['candidate-limit','design-count','selection-limit']) if ($(id)) $(id).value = '';
   $('mode').value = cfg.run.mode;
   $('seed').value = String(cfg.run.seed ?? 42);
   if ($('seed').dataset) $('seed').dataset.quantitySource = 'imported';
   $('mock').checked = cfg.run.mock === true;
-  const engine = $('screen-engine'), selected = cfg.screen?.engine;
+  const engine = $('screen-engine'), selected = (complex && cfg.complex?.engine) || cfg.screen?.engine;
   if (typeof selected === 'string' && selected) {
     if (engine.options && ![...engine.options].some(option=>option.value===selected)) {
       const option = el('option', selected); option.value = selected; engine.append(option);
@@ -6412,6 +6553,7 @@ async function submitReviewedAnalysis() {
   const plan = analysisQuantityPlan(input.config, mode, libraryCount);
   state.analysisSubmitting = true;
   try {
+    if (input.config?.run?.mock === true && !window.confirm(I18N.value(I18N.term("연습용 가상 결과만 만듭니다. 계속할까요?")))) return;
     if (largeQuantityPlan(plan)) {
       const details = I18N.value(I18N.term(noviceModelPlan(input.config, mode, libraryCount)));
       const message = I18N.value(I18N.format('분석 규모 확인\n{0}\n요청 백본 합계: {1}\n엔진 내부 예측 요청 상한: {2}\n고유 서열 수는 생성 후 확정됩니다. 엔진별 샘플 설정은 적용 설정에 보존됩니다.\n이 규모로 작업을 제출하시겠습니까?', [details, plan.requestedBackbones ?? I18N.value(I18N.term('해당 없음')), plan.nativeModelUpper ?? I18N.value(I18N.term('미확정'))]));
@@ -6519,7 +6661,8 @@ function renderAnalysisScale(cfg, mode) {
   document.querySelector('label[for="screen-engine"]').hidden = Array.isArray(comparison);
   const small = $("analysis-preset").value === "small-four-v1";
   $("analysis-scale-note").hidden = mode === "complex";
-  for (const id of ["selection-limit-current", "selection-limit-help"]) $(id).hidden = mode === "complex";
+  for (const id of ["selection-limit", "selection-limit-current", "selection-limit-help"])
+    if ($(id)) $(id).hidden = !["design", "mature"].includes(mode);
   I18N.text($("analysis-scale-note"), I18N.term(small
     ? "작은 시작 설정은 설치 확인용 소규모 분석입니다. 아래 수를 바꾸면 규모를 늘릴 수 있습니다. 후보 서열 수·예측 모델 수·최종 선별 수는 서로 다릅니다."
     : "현재 설정의 생성·평가 규모를 확인하세요. 백본 수와 서열 수는 다를 수 있으며, 후보가 늘면 계산 시간과 저장 공간도 늘어납니다."));
@@ -6530,7 +6673,7 @@ function fields() {
   const mode = $("mode").value;
   if ($("mature-library-settings")) $("mature-library-settings").hidden = mode !== "mature";
   $("region-fields").hidden = mode === "complex";
-  for (const [id, visible] of [["candidate-limit", ["design", "mature"].includes(mode)], ["design-count", mode === "design"], ["selection-limit", mode !== "complex"]]) {
+  for (const [id, visible] of [["candidate-limit", ["design", "mature"].includes(mode)], ["design-count", mode === "design"], ["selection-limit", ["design", "mature"].includes(mode)]]) {
     if (!$(id)) continue;
     $(id).hidden = !visible;
     document.querySelector(`label[for="${id}"]`).hidden = !visible;
@@ -6569,10 +6712,17 @@ function chooseStructureInput(source) {
 
   syncAlternativeInputs();
 }
+async function readInputText(file) {
+  const invalid = () => Error(I18N.value(I18N.term("텍스트 파일을 UTF-8로 저장한 뒤 다시 열어 주세요.")));
+  if (/\.(docx?|xlsx?|pdf|zip|gz)$/i.test(file.name)) throw invalid();
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes.includes(0) || (bytes[0]===80 && bytes[1]===75 && bytes[2]===3 && bytes[3]===4)) throw invalid();
+  try { return new TextDecoder("utf-8",{fatal:true}).decode(bytes); } catch { throw invalid(); }
+}
 async function importCanonicalFasta(fileId, textId) {
   const file = $(fileId).files?.[0]; if (!file) return;
   const revision = state.inputRevision, before = $(textId).value;
-  const content = await file.text();
+  const content = await readInputText(file);
   if (revision !== state.inputRevision || before !== $(textId).value)
     throw Error("파일을 읽는 동안 입력이 변경되었습니다. 현재 FASTA를 유지합니다.");
   alternativeInputDrafts.set(textId, before);
@@ -6764,7 +6914,7 @@ async function prepareInput() {
     };
   const wt = $("wt-structure").files[0];
   if (wt && $("mode").value === "mature")
-    payload.wt_structure = { filename: wt.name, content: await wt.text() };
+    payload.wt_structure = { filename: wt.name, content: await readInputText(wt) };
   let result;
   if ($("mode").value === "complex") {
     const proteins = noviceComplexProteins();
@@ -6823,7 +6973,7 @@ async function prepareInput() {
     summary.replaceChildren(el("h3",I18N.term("이번에 실행할 입력과 조건")),
       el("p",`${mode} · ${entries.map(p=>`${p.id}: ${p.sequence.length} aa`).join(" · ")} · Seed ${complex ? cfg.complex.seeds.join(", ") : cfg.run.seed}`),
       el("p",I18N.format("평가 엔진: {0} · 엔진 점수를 합산하지 않습니다.", [engines.join(" · ")])),
-      el("p",I18N.format("MSA: {0} · 공용 전송 동의: {1}", [msaSource, cfg.screen.allow_public_msa_server===true ? I18N.term("현재 입력에 동의") : I18N.term("외부 전송 없음")])),
+      el("p",I18N.format("MSA: {0} · 공용 전송 동의: {1}", [msaSource, !cfg.run.mock && [cfg.screen, cfg.structure, cfg.complex].some(section => section?.allow_public_msa_server === true) ? I18N.term("현재 입력에 동의") : I18N.term("외부 전송 없음")])),
       el("p",I18N.term(noviceModelPlan(cfg,mode,mode==="screen"?noviceFasta($("vhh-fasta").value).length:0))));
   }
   if (result.review?.engine_conditions?.length) {
@@ -6924,11 +7074,23 @@ function renderEnvironmentStatus() {
   if (state.environment?.diagnostics) renderDiagnostics(state.environment.diagnostics);
   else $("diagnostics-output").replaceChildren();
 }
+function environmentListKey() {
+  const mode = $("environment-mode").value;
+  return JSON.stringify((state.jobs || []).filter(j => j.kind === "diagnostics" && j.mode === mode)
+    .map(j => [j.id, j.state]));
+}
+async function refreshIdleEnvironment() {
+  // Another tab may have retried after cancellation. The list only signals a
+  // change. The status endpoint checks the selected input, GPU and engine scope.
+  if (state.environmentJob || state.environmentLoading || state.environmentSubmitting) return;
+  if (state.environmentListKey !== environmentListKey()) await refreshEnvironmentStatus();
+}
 async function refreshEnvironmentStatus() {
   // A submission is followed by its own fresh lookup. An older lookup must not
   // restore a previous successful receipt while a new check is being submitted.
   if (state.environmentSubmitting) return;
   const request = ++state.environmentRequest, payload = environmentPayload();
+  state.environmentListKey = environmentListKey();
   const key = JSON.stringify(payload);
   if (key !== state.environmentKey) {
     state.environmentKey = key;
@@ -7139,6 +7301,8 @@ async function refreshJobs() {
   state.pollingJobs = true;
   try {
     const page = await api("/api/jobs", undefined, {timeoutMs: 15000});
+    const alert = $("supervisor-alert");
+    if (alert) alert.hidden = page.supervisor?.healthy !== false;
     state.jobs = [...new Map([...(page.jobs || []), ...(page.active_jobs || [])].map(job => [job.id, job])).values()]
       .sort((a, b) => b.created - a.created || String(b.id).localeCompare(String(a.id)));
     if (state.lastRequest && !state.restoringReceipt && state.receiptKnown !== state.lastRequest) {
@@ -7159,6 +7323,7 @@ async function refreshJobs() {
       }
     }
     if (state.environment?.reason === "status_unavailable") await refreshEnvironmentStatus();
+    else if (state.currentView === "environment") await refreshIdleEnvironment();
     const checkCaption = job => job.diagnostics?.ok === true ? "환경 확인 통과"
       : job.diagnostics?.ok === false ? "환경 확인 미충족" : "점검 결과 미기록";
     const jobButton = job => {
@@ -7200,9 +7365,11 @@ async function refreshJobs() {
       $("job-detail").replaceChildren(
         el(
           "p",
-          job.kind === "diagnostics" && job.state === "complete"
-            ? I18N.concat([I18N.term(checkCaption(job)), " · ", I18N.format("{0}초", [Math.round(job.elapsed_seconds || 0)])])
-            : I18N.format("{0} · {1} · {2} · {3}초", [(states[job.state] ? I18N.term(states[job.state]) : job.state), I18N.term(jobPhaseCaption(job)), I18N.term(jobProgressCaption(job)), Math.round(job.elapsed_seconds || 0)]),
+          job.state === "queued"
+            ? I18N.term(job.phase === "waiting_for_gpu" || job.phase === "resume_validation" ? jobPhaseCaption(job) : states.queued)
+            : job.kind === "diagnostics" && job.state === "complete"
+              ? I18N.concat([I18N.term(checkCaption(job)), " · ", I18N.format("{0}초", [Math.round(job.elapsed_seconds || 0)])])
+              : I18N.format("{0} · {1} · {2} · {3}초", [(states[job.state] ? I18N.term(states[job.state]) : job.state), I18N.term(jobPhaseCaption(job)), I18N.term(jobProgressCaption(job)), Math.round(job.elapsed_seconds || 0)]),
         ),
       );
       if (job.timing) $("job-detail").append(el("p",environmentTiming(job),"next-step"));
@@ -7312,8 +7479,8 @@ async function refreshJobs() {
           renderDiagnostics({ok:false, checks:failed}, body, false);
           $("job-actions").append(details);
         }
-      } else if (job.kind === "analysis" && !job.result_id) {
-        $("job-detail").append(el("p", I18N.term(["queued", "running", "cancelling"].includes(job.state)
+      } else if (job.kind === "analysis" && !job.result_id && job.state !== "queued") {
+        $("job-detail").append(el("p", I18N.term(["running", "cancelling"].includes(job.state)
           ? job.state === "cancelling"
             ? "작업을 종료하고 있습니다. 취소로 표시될 때까지 기다려 주세요."
             : "분석 중입니다. 화면을 이동하거나 브라우저를 닫아도 계속 실행됩니다. 진행 표시가 오래 같아도 계산 중일 수 있으니 상세 실행 로그를 확인하세요."
@@ -7559,6 +7726,14 @@ async function loadResult(id) {
     $("hotspot-filter").checked = false;
   }
   state.result = summary;
+  if (!offline && state.navigationReady && state.currentView === "results") {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("result") !== id) {
+      url.searchParams.set("result", id);
+      url.searchParams.delete("candidate");
+      history.replaceState(null, "", url);
+    }
+  }
   state.catalogCandidateSearch = null;
   $("notice").hidden = true;  // A successfully opened result dismisses the prior completion notice.
   state.retentionPlan = null;
@@ -7776,6 +7951,7 @@ function showVhhSequence(row) {
     }
   };
   value.onpointerup = event => { if (event.button === 0) selectSequence(true); };
+  value.onkeydown = event => window.NanoCoFoldResultViewer?.moveSequenceCaret?.(value, event);
   value.onkeyup = event => { if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) selectSequence(); };
   if (panel.hidden) return;
   const id = row.candidate_id;
@@ -7793,8 +7969,8 @@ function showVhhSequence(row) {
   };
   save.onclick = () => {
     const header = String(id).replace(/[\r\n]/g, " ");
-    const filename = header.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 100);
-    saveBlob(new Blob([`>${header}\n${sequence}\n`], {type:"text/plain;charset=utf-8"}), "VHH-" + filename + ".fasta");
+    const filename = Array.from(header.normalize("NFC").replace(/[^\p{L}\p{N}._-]/gu, "_")).slice(0, 60).join("");
+    saveBlob(new Blob([`>${header}${state.result?.mock ? " MOCK_PRACTICE_ONLY_NO_PREDICTION_DO_NOT_ORDER" : ""}\n${sequence}\n`], {type:"text/plain;charset=utf-8"}), "VHH-" + filename + ".fasta");
   };
 }
 async function fetchComparisonReference(code) {
@@ -8061,7 +8237,7 @@ function renderCandidates() {
     columns.splice(0,columns.length,...core);
   }
   const captions = {quality_eligible: "품질 적격 (결합 부위 제외)", final_eligible: "기록 적격", selected: "기록 선별", exclusion_reasons: "기록 제외 사유"};
-  captions.n_hotspots_contacted = "결합 부위 접촉 수"; captions.hotspot_site_status = "지정 결합 부위 충족";
+  captions.n_hotspots_contacted = "결합 부위 접촉 수"; captions.hotspot_site_status = "결합 부위 기준 충족";
   captions.predictor_engine = "예측 엔진"; captions.design_origin = "생성 엔진";
   captions.n_clashes = "충돌 원자쌍";
   Object.assign(captions, metricCaptions);
@@ -8077,7 +8253,12 @@ function renderCandidates() {
       const select = $("sort-metric");
       if (![...select.options].some(option => option.value === k)) {const option = el("option", (captions[k] ? I18N.term(captions[k]) : k));option.value = k;select.append(option);}
       $("descending").checked = f.sort === k ? !f.descending : !["candidate_id","predictor_engine","design_origin","seed","model","hotspot_site_status","pass_hotspot","site_selection_eligible","pose_consensus_status","design_consistency_status","review_priority","candidate_review_priority","design_binder_rmsd_A","review_rank"].includes(k);
+      const restoreFocus = document.activeElement === button;
       select.value = k; renderCandidates();
+      if (restoreFocus) {
+        const next = Array.from($("candidate-table").querySelectorAll("thead th")).find(cell => cell.dataset.columnKey === k);
+        next?.querySelector("button.sort-header")?.focus({preventScroll:true});
+      }
     };
     th.append(button);
     th.dataset.ncfCaption = captions[k] || k;
@@ -8189,6 +8370,13 @@ async function selectCandidate(id) {
   const row = state.candidate;
   showVhhSequence(row);
   if (!row) return;
+  // Keep the selection local to this history entry, scoped to the current account.
+  if (!offline && state.navigationReady && state.currentView === "results" && state.result?.id) {
+    const url = new URL(window.location.href);
+    url.searchParams.set("result", state.result.id);
+    if (url.searchParams.get("candidate") !== id) url.searchParams.delete("candidate");
+    history.replaceState({ncfResult:state.result.id,ncfCandidate:id,scope:state.receiptKey}, "", url);
+  }
   I18N.text($("candidate-title"), (state.displayAliases?.[id] ? state.displayAliases?.[id] : id));
   syncCandidateNavigation();
   const detail = $("candidate-detail");
@@ -8520,6 +8708,11 @@ async function loadStructure() {
   // The selected observation now owns this view. Retiring the previous viewer
   // also prevents sequence clicks from selecting its coordinates during I/O.
   state.structure = null;
+  const previousPlot = $("pae");
+  if (previousPlot) {
+    if (previousPlot.data) window.Plotly?.purge?.(previousPlot);
+    previousPlot.replaceChildren();
+  }
   disposeResultViewer();
   I18N.text($("structure-note"), I18N.term("MolStar 구조가 준비될 때까지 기다리세요."));
   try {
@@ -8887,8 +9080,8 @@ async function exportResult() {
       throw Error("저장된 복합체 서열을 확인할 수 없습니다. 전달용 ZIP의 sequences.fasta 또는 원본 설정을 확인하세요.");
     const blob =
       format === "fasta"
-        ? new Blob([data.sequences_fasta ?? state.rows.filter(r => r.sequence)
-            .map(r => `>${r.candidate_id}\n${r.sequence}\n`).join("")],
+        ? new Blob([(data.sequences_fasta ?? state.rows.filter(r => r.sequence)
+            .map(r => `>${r.candidate_id}\n${r.sequence}\n`).join("")).replace(/^>.*$/gm, line=>data.summary.mock && !line.includes("MOCK_PRACTICE") ? line+" MOCK_PRACTICE_ONLY_NO_PREDICTION_DO_NOT_ORDER" : line)],
             { type: "text/plain;charset=utf-8" })
         : new Blob([JSON.stringify({ ...data, filters: filters(), provenance: {
             ...data.provenance, filters: filters(), filtered_ids: state.filtered.map(r => r.candidate_id),
@@ -8924,7 +9117,7 @@ function saveBlob(blob, name) {
   const url = URL.createObjectURL(blob),
     a = el("a");
   a.href = url;
-  a.download = name;
+  a.download = state.result?.mock && !/^(MOCK_|NanoCoFold_support_|NanoCoFold-candidates)/.test(name) ? "MOCK_"+name : name;
   document.body.append(a);
   a.click();
   a.remove();
@@ -9267,7 +9460,7 @@ function initBatch(){
     reset(); const revision=batchInputRevision;
     if(file.size>20*1024*1024){notice("파일은 20MB 이하입니다.",true);return;}
     try {
-      const content=await file.text(); if(revision!==batchInputRevision)return;
+      const content=await readInputText(file); if(revision!==batchInputRevision)return;
       $("batch-content").value=content;
       if(file.name.toLowerCase().endsWith(".json"))$("batch-format").value="json";
       $("batch-content-details").open=true; syncBatchFields();
@@ -9392,7 +9585,7 @@ async function boot() {
     const revision = state.inputRevision;
     try {
       const parsed = await api("/api/configs/parse", {
-        content: await $("yaml-file").files[0].text(),
+        content: await readInputText($("yaml-file").files[0]),
       });
       if (revision !== state.inputRevision) throw Error("불러오는 동안 입력이 변경되었습니다. 현재 입력을 유지합니다.");
       applyAnalysisSettings(parsed.config);
@@ -9413,7 +9606,7 @@ async function boot() {
     const loaded = await api(
       "/api/inputs/load",
       file
-        ? { filename: file.name, content: await file.text(), model_index: $("model-index").valueAsNumber }
+        ? { filename: file.name, content: await readInputText(file), model_index: $("model-index").valueAsNumber }
         : { pdb_id: $("pdb-id").value, assembly_id: $("assembly-id").value, model_index: $("model-index").valueAsNumber },
     );
     if (request !== state.inputStructureRequest) return;
@@ -9558,6 +9751,8 @@ async function boot() {
   });
   $("environment-mode").onchange = () => { state.environmentTarget = null; refreshEnvironmentStatus().catch(e => notice(e.message, true)); };
   action("diagnose-environment", submitDiagnostic);
+  action("job-support", () => NCFSupport.show(state.job));
+  action("environment-support", () => NCFSupport.show(state.environmentJob || state.environment?.job_id || state.jobs?.find(j => j.kind === "diagnostics" && j.timing && (!state.researcher || state.researcher===j.researcher))?.id));
   action("start-job", submitReviewedAnalysis);
   action("install-profile-button", async () => {
     const job = await api("/api/setup", {
@@ -9634,6 +9829,13 @@ async function boot() {
       $("review-output").hidden = true;
     });
   }
+  $("advanced").addEventListener("input", () => {
+    let cfg;
+    try { cfg = JSON.parse($("advanced").value); } catch { return; }
+    const selected = ($("mode").value === "complex" && cfg?.complex?.engine) || cfg?.screen?.engine;
+    if (selected && [...$("screen-engine").options].some(option => option.value === selected))
+      $("screen-engine").value = selected;
+  });
   $("view-input").addEventListener("input", invalidateInput);
   $("seed").addEventListener("input", () => { $("seed").dataset.quantitySource = "direct"; });
   const session = await api("/api/session");
@@ -9706,7 +9908,7 @@ async function boot() {
   } catch (_) {}
   state.presets = session.presets || {};
   state.planningDefaults = session.planning_defaults || {};
-  I18N.text($("platform-version"), session.version ? "v" + session.version : "");
+  I18N.text($("platform-version"), session.version ? "v" + session.version + (session.build_id ? " · "+session.build_id : "") : "");
   [state.starter, state.capabilities] = await Promise.all([api("/api/starter-presets"), api("/api/capabilities")]);
   I18N.text($("workspace-path"), session.workspace);
   fields();
@@ -9719,7 +9921,9 @@ async function boot() {
   if (requested) await loadResult(requested);
   state.navigationReady = true;
   await restoreNavigation();
-  const requestedCandidate = new URLSearchParams(window.location.search).get("candidate");
+  const previous = window.history.state;
+  const requestedCandidate = new URLSearchParams(window.location.search).get("candidate") ||
+    (previous?.scope === state.receiptKey && previous?.ncfResult === requested ? previous.ncfCandidate : null);
   if (requested && requestedCandidate && state.currentView === "results") {
     const matches = new URLSearchParams(window.location.hash.slice(1)).get("matches") || "";
     await openExactCandidate(requestedCandidate, matches);
@@ -9736,7 +9940,7 @@ function noviceFasta(content) {
   for (const raw of content.trim().split(/\r?\n/)) {
     const line = raw.trim(); if (!line) continue;
     if (line.startsWith(">")) { current = {name: line.slice(1).trim(), sequence: "", copies: 1}; rows.push(current); }
-    else { if (!current) throw Error("FASTA는 >이름으로 시작해야 합니다."); current.sequence += line.replace(/\s/g, "").toUpperCase(); }
+    else { if (!current) throw Error("FASTA는 >이름으로 시작해야 합니다."); current.sequence += line.replace(/\s/g, "").replace(/[a-z]/g, letter => letter.toUpperCase()); }
   }
   if (!rows.length)
     throw Error("이름과 표준 아미노산 서열을 확인하세요. X·DNA/RNA·빈 서열은 사용할 수 없습니다.");
@@ -9798,6 +10002,8 @@ async function initNoviceFlow() {
   $("tutorial-mode").hidden = true; I18N.text($("load-tutorial"), I18N.term("이 목적의 공개 예제 불러오기"));
   inputCard.prepend(tutorialControls);
   inputCard.append($("tutorial-status"));
+  const practiceBanner = el("strong", I18N.term("MOCK · 연습용 가상 데이터입니다. 실제 예측 및 발주에 사용할 수 없습니다."), "warning");
+  practiceBanner.id="practice-banner";practiceBanner.hidden=true;host.prepend(practiceBanner);
   const demoControls = el("details"); demoControls.append(el("summary", I18N.term("GPU 없이 사용 흐름 연습 · 합성 데모")), $("mock").closest("label"), $("fill-demo")); inputCard.append(demoControls);
   I18N.text(purposeCard.querySelector("h2"), I18N.term("어떤 분석을 시작할까요?")); purposeCard.querySelectorAll("p").forEach(node => node.hidden = true);
   const purposeHelp = el("p", I18N.term("복합체: 단백질들을 함께 예측 · 설계: 새 VHH 생성 · 비교: 보유 VHH 전체 평가 · 변이: WT와 치환 후보 평가"));
@@ -9885,6 +10091,10 @@ async function initNoviceFlow() {
       if (active.has(id) && field.value.trim()) {
         try {
           const rows = noviceFasta(field.value);
+          if (rows.some(r => r.sequence.length>=30 && /^[ACGTN]+$/.test(r.sequence) && r.sequence.replace(/N/g,"").length >= r.sequence.length*.8))
+            throw Error("DNA 서열로 보입니다. 아미노산 서열을 확인하세요.");
+          if (id !== "complex-fasta" && rows.some(r => /\s/.test(r.name)))
+            throw Error("FASTA 이름은 공백 없이 입력하세요. 단어 사이는 _로 연결하세요.");
           if (id === "target-fasta" && rows.length !== 1) throw Error("단일 분석은 표적 1개입니다. 여러 표적은 배치 분석을 사용하세요.");
           if (id === "wt-fasta" && rows.length !== 1) throw Error("WT VHH 1개를 입력하세요.");
         } catch (error) { message = error.message; }
@@ -9916,6 +10126,8 @@ async function initNoviceFlow() {
     $("region-fields").hidden=isComplex;
     if ($("mature-library-settings")) $("mature-library-settings").hidden=$("mode").value!=="mature";
     const simulated=$("mock").checked&&!isComplex;
+    if(simulated) demoControls.open=true;
+    $("practice-banner").hidden=!simulated;
     ml.hidden=msa.hidden=simulated || controls.hidden;
     cl.hidden=msaNote.hidden=true;demoMsaNote.hidden=!simulated;
     try {const cfg = inputSettings(true);
@@ -9951,11 +10163,27 @@ async function initNoviceFlow() {
   }
   next.onclick=()=>{try {if(step===1)validateInputs();else inputSettings();jump(step+1);}catch(e){I18N.text(reason, I18N.term(e.message));reason.setAttribute("role","alert");const field=e.inputField||(step===2?$("advanced"):$("mode").value==="complex"?fasta:$("input-kind").value==="fasta"?$("target-fasta"):$("structure-file"));field?.focus();field?.setAttribute("aria-invalid","true");}};
   start.onclick=()=>{fields();jump(1);};prev.onclick=()=>jump(step-1);
-  function copiesReview(){try{const old=[...copies.querySelectorAll("input")].map(i=>i.value),rows=noviceFasta(fasta.value);copies.replaceChildren(...rows.map((r,i)=>{const l=el("label",I18N.format("{0} · {1} · {2} aa · 사본 수", [String.fromCharCode(65+i), r.name, r.sequence.length])),n=el("input");n.id="complex-copies-"+i;n.type="number";n.min="1";n.max="25";n.value=old[i]||"1";l.append(n);return l;}));}catch{copies.replaceChildren();}}
-  fasta.addEventListener("input",copiesReview);
-  host.addEventListener("input",e=>{clearOptionErrors();I18N.text(reason, "");render();if(restoring)return;clearTimeout(draftTimer);draftTimer=setTimeout(()=>{const fields={};for(const n of host.querySelectorAll("input[id],select[id],textarea[id]")){if(n.type!=="file"&&n.id!=="novice-consent")fields[n.id]=n.type==="checkbox"?n.checked:n.value;}fields.comparison_engines=[...controls.querySelectorAll('[data-novice-engine]:checked')].map(i=>i.value);saveQueue=saveQueue.catch(()=>{}).then(()=>api("/api/draft",{version:1,fields})).catch(e=>{I18N.text(reason, I18N.concat([I18N.term("초안 저장 실패: "), e.message]));});},500);});
-  action("load-tutorial",async()=>{const revision=state.inputRevision;const example=await api("/api/tutorials/"+$("tutorial-mode").value),entry=example.payload.entries[0];if(revision!==state.inputRevision)throw Error("불러오는 동안 입력이 변경되었습니다. 현재 입력을 유지합니다.");$("mode").value=example.mode;$("input-kind").value="fasta";$("analysis-preset").value="small-four-v1";$("advanced").value="{}";for(const n of controls.querySelectorAll("[data-novice-engine]")) n.checked=state.starter.engines.includes(n.value);resetMutationControls();$("mock").checked=false;$("candidate-limit").value="";$("design-count").value="";if($("selection-limit"))$("selection-limit").value="";$("seed").value="42";$("job-name").value=example.payload.name;$("target-fasta").value=entry.content||"";$("vhh-fasta").value=entry.vhh_fasta||"";$("wt-fasta").value=entry.wt_fasta||"";fasta.value=(entry.proteins||[]).map(p=>`>${p.name}\n${p.sequence}`).join("\n");consent.checked=state.publicMsaConsent===true;invalidateInput();copiesReview();fields();jump(1);I18N.text($("tutorial-status"), I18N.term("공개 입력을 불러왔습니다. 아직 계산은 시작하지 않았습니다."));});
-  render();const draftRevision=state.inputRevision;purposeChoices.querySelectorAll("button").forEach(button=>button.disabled=true);start.disabled=true;$("load-tutorial").disabled=true;try{const draft=await api("/api/draft");if(draftRevision!==state.inputRevision)throw Error("입력이 변경되어 저장된 초안을 덮어쓰지 않았습니다.");restoring=true;for(const [id,value]of Object.entries(draft.fields||{})){const n=$(id);if(n&&host.contains(n)&&n.type!=="file"&&n.id!=="novice-consent"){if(n.type==="checkbox")n.checked=value===true;else n.value=String(value);}}if(Object.hasOwn(draft.fields||{},'seed')&&$('seed').dataset)$('seed').dataset.quantitySource='restored';if(draft.fields?.comparison_engines)for(const n of controls.querySelectorAll('[data-novice-engine]'))n.checked=draft.fields.comparison_engines.includes(n.value);consent.checked=state.publicMsaConsent===true;fields();copiesReview();if(Object.keys(draft.fields||{}).length)I18N.text(task, I18N.term("초안 입력을 복원했습니다. 구조 파일을 다시 선택하고 입력을 확인하세요. 저장된 MSA 동의와 환경 확인 기록은 유지됩니다."));}catch(e){I18N.text(reason, I18N.concat([I18N.term("초안 복원 실패: "), e.message]));}finally{restoring=false;purposeChoices.querySelectorAll("button").forEach(button=>button.disabled=false);start.disabled=false;$("load-tutorial").disabled=false;render();}
+  function copiesReview(restored = null) {
+    try {
+      // Preserve counts for the same named sequence on reorder. A different
+      // record at the same list position must not inherit another copy count.
+      const previous = new Map([...copies.querySelectorAll("input")].map(n => [n.recordKey, n.value]));
+      const rows = noviceFasta(fasta.value);
+      copies.replaceChildren(...rows.map((r, i) => {
+        const label = el("label", I18N.format("{0} · {1} · {2} aa · 사본 수", [String.fromCharCode(65+i), r.name, r.sequence.length]));
+        const n = el("input");
+        n.id = "complex-copies-" + i; n.type = "number"; n.min = "1"; n.max = "25";
+        n.recordKey = JSON.stringify([r.name, r.sequence]);
+        n.value = restored ? String(restored[n.id] ?? 1) : previous.get(n.recordKey) || "1";
+        label.append(n);
+        return label;
+      }));
+    } catch { copies.replaceChildren(); }
+  }
+  fasta.addEventListener("input", () => copiesReview());
+  host.addEventListener("input",e=>{clearOptionErrors();I18N.text(reason, "");render();if(restoring)return;clearTimeout(draftTimer);draftTimer=setTimeout(()=>{const fields={};for(const n of host.querySelectorAll("input[id],select[id],textarea[id]")){if(n.type!=="file"&&n.id!=="novice-consent"&&n.id!=="mock")fields[n.id]=n.type==="checkbox"?n.checked:n.value;}fields.comparison_engines=[...controls.querySelectorAll('[data-novice-engine]:checked')].map(i=>i.value);saveQueue=saveQueue.catch(()=>{}).then(()=>api("/api/draft",{version:1,fields})).catch(e=>{I18N.text(reason, I18N.concat([I18N.term("초안 저장 실패: "), e.message]));});},500);});
+  action("load-tutorial",async()=>{const revision=state.inputRevision;const example=await api("/api/tutorials/"+$("tutorial-mode").value),entry=example.payload.entries[0];if(revision!==state.inputRevision)throw Error("불러오는 동안 입력이 변경되었습니다. 현재 입력을 유지합니다.");$("mode").value=example.mode;$("input-kind").value="fasta";$("analysis-preset").value="small-four-v1";$("advanced").value="{}";for(const n of controls.querySelectorAll("[data-novice-engine]")) n.checked=state.starter.engines.includes(n.value);resetMutationControls();$("mock").checked=false;$("candidate-limit").value="";$("design-count").value="";if($("selection-limit"))$("selection-limit").value="";$("seed").value="42";$("job-name").value=example.payload.name;$("target-fasta").value=entry.content||"";$("vhh-fasta").value=entry.vhh_fasta||"";$("wt-fasta").value=entry.wt_fasta||"";fasta.value=(entry.proteins||[]).map(p=>`>${p.name}\n${p.sequence}`).join("\n");consent.checked=state.publicMsaConsent===true;invalidateInput();copiesReview(Object.fromEntries((entry.proteins||[]).map((p,i)=>["complex-copies-"+i,p.copies??1])));fields();jump(1);I18N.text($("tutorial-status"), I18N.term("공개 입력을 불러왔습니다. 아직 계산은 시작하지 않았습니다."));});
+  render();const draftRevision=state.inputRevision;purposeChoices.querySelectorAll("button").forEach(button=>button.disabled=true);start.disabled=true;$("load-tutorial").disabled=true;try{const draft=await api("/api/draft");if(draftRevision!==state.inputRevision)throw Error("입력이 변경되어 저장된 초안을 덮어쓰지 않았습니다.");restoring=true;for(const [id,value]of Object.entries(draft.fields||{})){if(id==="mock")continue;const n=$(id);if(n&&host.contains(n)&&n.type!=="file"&&n.id!=="novice-consent"){if(n.type==="checkbox")n.checked=value===true;else n.value=String(value);}}if(Object.hasOwn(draft.fields||{},'seed')&&$('seed').dataset)$('seed').dataset.quantitySource='restored';if(draft.fields?.comparison_engines)for(const n of controls.querySelectorAll('[data-novice-engine]'))n.checked=draft.fields.comparison_engines.includes(n.value);consent.checked=state.publicMsaConsent===true;fields();copiesReview(draft.fields||{});if(Object.keys(draft.fields||{}).length)I18N.text(task, I18N.term("초안 입력을 복원했습니다. 구조 파일을 다시 선택하고 입력을 확인하세요. 저장된 MSA 동의와 환경 확인 기록은 유지됩니다."));}catch(e){I18N.text(reason, I18N.concat([I18N.term("초안 복원 실패: "), e.message]));}finally{restoring=false;purposeChoices.querySelectorAll("button").forEach(button=>button.disabled=false);start.disabled=false;$("load-tutorial").disabled=false;render();}
 }
 I18N.init();
 document.addEventListener("nanocofold:language", () => {

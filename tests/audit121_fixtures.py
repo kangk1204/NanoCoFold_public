@@ -8,7 +8,9 @@ import yaml
 
 from nanocofold import install, mock
 
-VHH = "QVQLVESGGGLVQPGESLRLSCAASGSIFGIYAVHWFRMAPGKEREFTAGFGSHGSTNYAASVKGRFTMSRDNAKNTTYLQMNSLKPADTAVYYCHALIKNELGFLDYWGPGTQVTVSS"
+# Artificial alphabet pattern for offline software tests only. No research input.
+VHH = ("ACDEFGHIKLMNPQRSTVWY" * 6)[1:120]
+assert len(VHH) == 119 and VHH[0] != "A" and VHH[-1] != "A"  # replacement tests change these endpoints
 
 
 def small_config(mode):

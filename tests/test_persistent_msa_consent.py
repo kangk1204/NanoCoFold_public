@@ -13,10 +13,12 @@ def test_local_preference_survives_restart_and_respects_explicit_refusal(tmp_pat
     monkeypatch.setattr(InputManager, 'review', lambda self, payload: payload)
     monkeypatch.setattr(InputManager, 'complex', lambda self, payload: payload)
     root = tmp_path / 'work'
+    cookies = {}
     async def check(app, first):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://127.0.0.1', headers={'x-platform-token':app.state.token}) as client:
+            client.cookies.update(cookies)
             if first:
-                assert (await client.get('/api/msa-consent')).json() == {'allowed':False,'scope':'installation'}
+                assert (await client.get('/api/msa-consent')).json() == {'allowed':False,'scope':'browser'}
                 for bad in ({'allowed':'true'},{'allowed':1},{'allowed':True,'owner':'other'},{}):
                     assert (await client.post('/api/msa-consent', json=bad)).status_code == 400
                 assert (await client.post('/api/msa-consent', json={'allowed':True})).status_code == 200
@@ -28,6 +30,7 @@ def test_local_preference_survives_restart_and_respects_explicit_refusal(tmp_pat
             assert inherited['settings']['allow_public_msa_server'] is True
             assert result['settings']['msa_source']=='cache'
             assert result['config']['screen']['colabfold']['msa_source']=='local_mmseqs2'
+            cookies.update(client.cookies)
             if not first:
                 await client.post('/api/msa-consent',json={'allowed':False})
                 result=(await client.post('/api/inputs/complex',json={'settings':{'msa_source':'public_api','allow_public_msa_server':True}})).json()

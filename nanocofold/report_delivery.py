@@ -49,7 +49,8 @@ def save_result_report(run_root: Path) -> Path:
     from .platform.results import ResultReader
     root = Path(run_root).resolve()
     data, _, name = ResultReader(root).export("report_zip")
-    destination = root / name
+    # Preserve the canonical on-disk path used by retention and publication receipts.
+    destination = root / name.removeprefix("MOCK_")
     from .utils.atomic import write_bytes
     write_bytes(destination, data, root=root, prefix=".report-delivery-")
     return destination

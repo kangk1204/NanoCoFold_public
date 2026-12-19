@@ -50,10 +50,11 @@ def test_shared_lab_browser_form_uses_same_origin(request, tmp_path, monkeypatch
 
     monkeypatch.setattr(Path, 'home', classmethod(lambda cls: tmp_path / 'local-home'))
     LabAccounts(tmp_path).set_password('Lab-One', 'test-browser-password')
-    _, url = request.getfixturevalue('exception_app')
+    app, url = request.getfixturevalue('exception_app')
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         page = browser.new_page()
+        assert page.request.post(url.rstrip("/")+"/personal/open",headers={"x-start-key":app.state.start_key}).status == 401
         page.goto(url)
         page.locator('input[name=name]').fill('Lab-One')
         page.locator('input[name=password]').fill('test-browser-password')
@@ -74,10 +75,11 @@ def test_shared_lab_password_dialog_both_languages(request, tmp_path, monkeypatc
     lab = LabAccounts(tmp_path)
     code = lab.initialize_admin()
     assert lab.activate(code, 'browser-initial-pass')
-    _, url = request.getfixturevalue('exception_app')
+    app, url = request.getfixturevalue('exception_app')
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         page = browser.new_page(viewport={'width': 375, 'height': 750})
+        assert page.request.post(url.rstrip("/")+"/personal/open",headers={"x-start-key":app.state.start_key}).status == 401
         page.goto(url)
 
         def sign_in(password):
@@ -147,12 +149,13 @@ def job(identifier, name, status='running'):
 @pytest.mark.skipif(os.environ.get('NANOCOFOLD_BROWSER_TEST') != '1', reason='Real Chromium exception gate')
 def test_jobs_back_forward_reload_preserve_selected_job(exception_app):
     from playwright.sync_api import expect, sync_playwright
-    _, url = exception_app
+    app, url = exception_app
     with sync_playwright() as pw:
         browser = pw.chromium.launch(args=['--enable-unsafe-swiftshader'])
         page = browser.new_page()
         posts = []
         browser_fixture(page, [job('a' * 32, 'Alpha'), job('b' * 32, 'Beta')], posts)
+        assert page.request.post(url.rstrip("/")+"/personal/open",headers={"x-start-key":app.state.start_key}).status == 204
         page.goto(url)
         expect(page.locator('body')).to_have_attribute('data-startup', 'ready')
         page.locator('[data-view="jobs"]').click()
@@ -177,13 +180,14 @@ def test_jobs_back_forward_reload_preserve_selected_job(exception_app):
 @pytest.mark.parametrize('operation,status', [('cancel', 'running'), ('resume', 'interrupted')])
 def test_lost_job_operation_response_is_explained_and_not_replayed(exception_app, operation, status):
     from playwright.sync_api import expect, sync_playwright
-    _, url = exception_app
+    app, url = exception_app
     with sync_playwright() as pw:
         browser = pw.chromium.launch(args=['--enable-unsafe-swiftshader'])
         page = browser.new_page()
         page.add_init_script("localStorage.setItem('nanocofold.language','ko')")
         posts = []
         browser_fixture(page, [job('a' * 32, 'Alpha', status)], posts)
+        assert page.request.post(url.rstrip("/")+"/personal/open",headers={"x-start-key":app.state.start_key}).status == 204
         page.goto(url)
         expect(page.locator('body')).to_have_attribute('data-startup', 'ready')
         page.locator('[data-view="jobs"]').click()
@@ -204,7 +208,7 @@ def test_lost_job_operation_response_is_explained_and_not_replayed(exception_app
 @pytest.mark.skipif(os.environ.get('NANOCOFOLD_BROWSER_TEST') != '1', reason='Real Chromium exception gate')
 def test_batch_partial_submission_retry_preserves_review_selection_and_budget(exception_app):
     from playwright.sync_api import expect, sync_playwright
-    _, url = exception_app
+    app, url = exception_app
     batch_id = 'c' * 32
     batch = {'id': batch_id, 'name': 'Recovery batch', 'selected': ['one', 'two'],
              'budget_seconds': 120, 'review_sha256': 'unchanged-review',
@@ -227,6 +231,7 @@ def test_batch_partial_submission_retry_preserves_review_selection_and_budget(ex
             else:
                 route.fulfill(json=batch)
         page.route('**/api/batches**', batch_route)
+        assert page.request.post(url.rstrip("/")+"/personal/open",headers={"x-start-key":app.state.start_key}).status == 204
         page.goto(url + '?view=batch')
         expect(page.locator('body')).to_have_attribute('data-startup', 'ready')
         page.locator('#batch-history button').click()
@@ -245,7 +250,7 @@ def test_batch_partial_submission_retry_preserves_review_selection_and_budget(ex
 @pytest.mark.skipif(os.environ.get('NANOCOFOLD_BROWSER_TEST') != '1', reason='Real Chromium exception gate')
 def test_cancelled_queued_batch_job_has_no_partial_result_link(exception_app):
     from playwright.sync_api import expect, sync_playwright
-    _, url = exception_app
+    app, url = exception_app
     batch = {'id': 'd' * 32, 'name': 'Cancelled before start', 'selected': ['one'],
              'rows': [{'id': 'one', 'job_id': 'a' * 32,
                        'job': job('a' * 32, 'Alpha', 'cancelled') | {
@@ -256,6 +261,7 @@ def test_cancelled_queued_batch_job_has_no_partial_result_link(exception_app):
         def route(request):
             request.fulfill(json={'batches': [batch]} if request.request.url.endswith('/api/batches') else batch)
         page.route('**/api/batches**', route)
+        assert page.request.post(url.rstrip("/")+"/personal/open",headers={"x-start-key":app.state.start_key}).status == 204
         page.goto(url + '?view=batch')
         expect(page.locator('body')).to_have_attribute('data-startup', 'ready')
         page.locator('#batch-history button').click()
@@ -269,7 +275,7 @@ def test_cancelled_queued_batch_job_has_no_partial_result_link(exception_app):
 @pytest.mark.skipif(os.environ.get('NANOCOFOLD_BROWSER_TEST') != '1', reason='Real Chromium exception gate')
 def test_resume_minutes_survive_polling_and_job_navigation_and_submit_exact_budget(exception_app):
     from playwright.sync_api import expect, sync_playwright
-    _, url = exception_app
+    app, url = exception_app
     alpha = job('a' * 32, 'Alpha', 'budget_exhausted') | {'can_resume': True}
     beta = job('b' * 32, 'Beta')
     jobs = [alpha, beta]
@@ -291,6 +297,7 @@ def test_resume_minutes_survive_polling_and_job_navigation_and_submit_exact_budg
             else:
                 request.fulfill(json=next(row for row in jobs if row['id'] == suffix.strip('/')))
         page.route('**/api/jobs**', route)
+        assert page.request.post(url.rstrip("/")+"/personal/open",headers={"x-start-key":app.state.start_key}).status == 204
         page.goto(url + '?view=jobs')
         expect(page.locator('body')).to_have_attribute('data-startup', 'ready')
         # Exercise the resumable job explicitly, regardless of list ordering.

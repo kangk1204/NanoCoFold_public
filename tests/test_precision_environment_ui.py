@@ -67,6 +67,7 @@ def test_pending_and_failed_environment_receipts_survive_reload(idle_platform):
             app.state.jobs.store.update(job["id"], state=state, diagnostics=None)
             status = post(app, url, "/api/environment/status", payload)
             assert status["ready"] is False and not status["diagnostics"]
+            assert page.request.post(url.rstrip("/")+"/personal/open",headers={"x-start-key":app.state.start_key}).status == 204
             page.goto(url)
             expect(page.locator("body")).to_have_attribute("data-startup", "ready")
             expect(page.locator('[data-view="results"]')).to_be_enabled()
@@ -98,6 +99,7 @@ def test_environment_status_error_does_not_block_existing_result_navigation(idle
         browser = pw.chromium.launch(args=["--enable-unsafe-swiftshader"])
         page = browser.new_page()
         page.route("**/api/environment/status", lambda route: route.fulfill(status=503, json={"error": "Readiness temporarily unavailable"}))
+        assert page.request.post(url.rstrip("/")+"/personal/open",headers={"x-start-key":app.state.start_key}).status == 204
         page.goto(url)
         expect(page.locator("body")).to_have_attribute("data-startup", "ready")
         page.locator('[data-view="results"]').click()
@@ -122,6 +124,7 @@ def test_job_details_offer_preparation_only_for_passed_diagnostics(idle_platform
                             ("complete", {"ok":True, "checks":[]})]:
             app.state.jobs.store.update(job["id"], state=state, phase=state, diagnostics=diag)
             for lang in ("ko", "en"):
+                assert page.request.post(url.rstrip("/")+"/personal/open",headers={"x-start-key":app.state.start_key}).status == 204
                 page.goto(url + "/?lang=" + lang)
                 expect(page.locator("body")).to_have_attribute("data-startup", "ready")
                 page.locator('[data-view="jobs"]').click()
@@ -173,6 +176,7 @@ def test_gpu_wait_reasons_follow_polling_and_expiry_in_both_languages(idle_platf
         page=browser.new_page(viewport={"width":390,"height":844})
         errors=[]
         page.on("pageerror",lambda exc: errors.append(str(exc)))
+        assert page.request.post(url.rstrip("/")+"/personal/open",headers={"x-start-key":app.state.start_key}).status == 204
         page.goto(url+"/?lang=ko")
         expect(page.locator("body")).to_have_attribute("data-startup","ready")
         page.locator('[data-view="environment"]').click()
@@ -234,6 +238,7 @@ def test_gpu_configuration_failure_is_actionable_in_both_languages(idle_platform
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         page = browser.new_page(viewport={"width": 320, "height": 720})
+        assert page.request.post(url.rstrip("/")+"/personal/open",headers={"x-start-key":app.state.start_key}).status == 204
         page.goto(url + "/?lang=ko")
         expect(page.locator("body")).to_have_attribute("data-startup", "ready")
         page.locator('[data-view="environment"]').click()
