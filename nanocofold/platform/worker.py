@@ -251,12 +251,12 @@ def execute(workspace: Path, identifier: str) -> int:
         return 130
     if job["kind"] == "analysis" and Path(job["run_dir"]).is_dir():
         try:
-            from .result_catalog import ResultCatalog, build_identity
+            from .result_catalog import ResultCatalog, assigned_gpu, build_identity
             catalog = ResultCatalog(workspace)
             identity_ref = job.get("execution_identity")
             identity = catalog.get_identity(identity_ref["digest"]) if identity_ref else None
             if identity and isinstance(cfg, dict):
-                current_identity = build_identity(workspace, cfg, job["gpu"])
+                current_identity = build_identity(workspace, cfg, assigned_gpu(job))
                 if current_identity["digest"] != identity["digest"]:
                     identity = {**identity, "reusable": False,
                                 "reasons": identity.get("reasons", []) + ["Runtime or inputs changed during execution"]}

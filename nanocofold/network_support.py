@@ -230,7 +230,7 @@ def _save_event(marker):
                 os.unlink(name)
 
 
-def _journal_events(root, job):
+def _journal_events(root, job, *, first_only=False):
     try:
         path = _attempt_path(root, job)
         if not path or not stat.S_ISREG(path.lstat().st_mode):
@@ -248,13 +248,30 @@ def _journal_events(root, job):
         if not all(_MARKER.fullmatch(m) for m in markers):
             return 0, []
         # Parse through the same service, operation and error allowlist as stderr.
-        events = _events("\n".join(markers))
         first = _events(markers[0])
+        if first_only:
+            return (int(header), first) if first else (0, [])
+        events = _events("\n".join(markers))
         if first and first[0] not in events:
             events += first
         return (int(header), events) if events else (0, [])
     except (OSError, RuntimeError, ValueError):
         return 0, []
+
+
+def site_log(root, job, sanitized_tail):
+    """Carry one allowlisted error across the Site's bounded log transfer."""
+    header = ""
+    if job.get("state") != "queued" and not job.get("reused_result_id"):
+        count, first = _journal_events(root, job, first_only=True)
+        if first:
+            code, detail = first[0]
+            header = (f"[최초 통신 오류 / First network error] {code} · {detail} · "
+                      f"총 {count}건 / {count} total\n"
+                      f"{_hint(code, False)} {_hint(code, True)}\n")
+    limit = 64000 - len(header.encode("utf-8"))
+    tail = sanitized_tail.encode("utf-8", errors="replace")
+    return header + tail[-limit:].decode("utf-8", errors="ignore")
 
 
 @contextlib.contextmanager

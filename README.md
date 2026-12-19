@@ -2,7 +2,7 @@
 
 **English** · [한국어](README.ko.md)
 
-**[Current source](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · Compute package `0.4.8rc22`
+**[Current source](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · Compute package `0.4.8rc23`
 
 In personal mode, open the **full private URL** printed in the terminal, including `#access=` and the key. It changes on restart. Keep the link private. Public MSA permission is per browser in personal mode and per account in a shared lab.
 

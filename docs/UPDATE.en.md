@@ -1,6 +1,6 @@
 # Update an existing installation
 
-Version **0.4.8rc22** keeps your jobs, results, engines and GPU settings.
+Version **0.4.8rc23** keeps your jobs, results, engines and GPU settings.
 
 In personal mode, open the **full private URL** printed in the terminal, including `#access=` and the key. It changes on restart. Keep the link private. Public MSA permission is per browser in personal mode and per account in a shared lab.
 
@@ -62,4 +62,4 @@ Approve public MSA sequence transfer once. Approval persists across single analy
 
 This update also fixes re-scoring of ColabFold and multi-engine results. To re-score an older analysis, first read [saved-analysis recovery](rescoring.en.md). Updating alone does not recalculate existing results.
 
-**Verify the update.** Check for `0.4.8rc22` and your previous jobs. New environment checks show GPU wait and check time separately. Old checks show an unrecorded GPU wait.
+**Verify the update.** Check for `0.4.8rc23` and your previous jobs. New environment checks show GPU wait and check time separately. Old checks show an unrecorded GPU wait.

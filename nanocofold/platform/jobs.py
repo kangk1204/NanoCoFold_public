@@ -768,7 +768,15 @@ class JobManager:
             job["environment_scope"] = scope
         if kind == "analysis":
             from .result_catalog import build_identity
-            identity = build_identity(self.workspace, cfg, gpu)
+            # Preserve the requested selector for policy checks and locks.
+            # Only a measured device UUID can authorize reuse on a numbered GPU.
+            device = gpu
+            if gpu.isdigit() and not job["mock"]:
+                from xml.etree.ElementTree import ParseError
+                from .gpu_admission import shared_snapshot
+                with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError, ParseError):
+                    device = shared_snapshot(gpu)[0]
+            identity = build_identity(self.workspace, cfg, device, planned_worker=True)
             self.catalog.store_identity(identity)
             job["execution_identity"] = {key: identity[key] for key in ("digest", "reusable", "reasons")}
             job["reuse_results"] = payload.get("reuse_results", True)
@@ -1450,11 +1458,12 @@ class JobManager:
                 root = Path(job["run_dir"])
                 if root.is_dir():
                     from ..config import load_config
-                    from .result_catalog import build_identity
+                    from .result_catalog import assigned_gpu, build_identity
                     reference = job.get("execution_identity")
                     identity = self.catalog.get_identity(reference["digest"]) if reference else None
                     if identity:
-                        current = build_identity(self.workspace, load_config(job["config_path"]), job["gpu"])
+                        current = build_identity(self.workspace, load_config(job["config_path"]),
+                                                 assigned_gpu(job), planned_worker=True)
                         if current["digest"] != identity["digest"]:
                             identity = {**identity, "reusable": False,
                                         "reasons": identity.get("reasons", []) + ["Runtime or inputs changed during execution"]}

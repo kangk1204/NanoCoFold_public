@@ -713,7 +713,8 @@ class Agent:
                 logs=self.manager.logs(job['id'],max(0,Path(job['log_path']).stat().st_size-64000) if Path(job['log_path']).exists() else 0)
                 public={k:v for k,v in job.items() if k not in ('config_path','run_dir','log_path','gpu_lock','descendants','last_descendants')};public.update(logs=logs['text'],agent_id=self.agent_id)
                 public['transfer_notice'] = self.transfer_notice
-                public['logs']=public_log(public['logs'])
+                from ..network_support import site_log
+                public['logs']=site_log(self.workspace, job, public_log(public['logs']))
                 if public.get('error'):public['error']=public_error(ValueError(public['error']))
                 public=public_diagnostics(public)
                 self.client.request('agent/status',{'id':identifier,'status':public,'action_id':action_id})

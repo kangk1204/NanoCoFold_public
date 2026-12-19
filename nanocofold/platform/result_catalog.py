@@ -79,13 +79,18 @@ def _package_identity():
     return {"version": version, "source_sha256": _digest(files), "source_files": len(files)}
 
 
-def _runtime_identity(workspace, cfg, engine, reasons):
+def _runtime_identity(workspace, cfg, engine, reasons, worker_gpu=None):
     # resolve_path in existing adapters uses their project root. Pass the
     # selected environment explicitly so this API also works in another cwd.
     spec = diagnostics._engine_spec(cfg, engine)
     env_value = spec.get("env")
     env = _path(workspace, env_value) if env_value else None
-    runtime = provenance.runtime_identity(cfg, engine, env=env)
+    # The scheduler sets visibility in the child, never in the server. Keep
+    # explicit per-engine overrides and all other runtime inputs in the key.
+    options = {}
+    if worker_gpu and "CUDA_VISIBLE_DEVICES" not in diagnostics._engine_extra_env(cfg, engine):
+        options["env_vars"] = {"CUDA_VISIBLE_DEVICES": worker_gpu}
+    runtime = provenance.runtime_identity(cfg, engine, env=env, **options)
     python = runtime.get("python", {})
     if not isinstance(python, dict) or not _HEX.fullmatch(str(python.get("sha256", ""))):
         reasons.append(f"{engine}: runtime Python is not content-pinned")
@@ -285,7 +290,12 @@ def _msa_identity(workspace, cfg, engines, reasons):
     return {"mode": requested, "exact_database_identity": False}
 
 
-def build_identity(workspace, cfg, gpu):
+def assigned_gpu(job):
+    """Use the device observed at admission, including after a queue restart."""
+    return (job.get("gpu_reading") or {}).get("uuid") or job["gpu"]
+
+
+def build_identity(workspace, cfg, gpu, *, planned_worker=False):
     """Return a provenance key and whether it is sufficiently pinned for reuse.
 
     The key includes seed, all unknown configuration, input file bytes, package
@@ -342,10 +352,13 @@ def build_identity(workspace, cfg, gpu):
     # defaults here or mutate the pinned configuration used by the worker.
     engines = sorted(set(diagnostics._mode_engines(cfg, mode) + diagnostics._followup_engines(cfg, mode)))
     runtimes = {}
+    worker_gpu = None
     if cfg_get(cfg, "run.mock", False) is not True:
+        if planned_worker and str(gpu).startswith("GPU-"):
+            worker_gpu = str(gpu)
         for engine in engines:
             try:
-                runtimes[engine] = _runtime_identity(workspace, cfg, engine, reasons)
+                runtimes[engine] = _runtime_identity(workspace, cfg, engine, reasons, worker_gpu)
             except (ValueError, TypeError, OSError, KeyError) as exc:
                 reasons.append(f"{engine}: runtime identity unavailable ({type(exc).__name__})")
                 runtimes[engine] = {"unavailable": True}
@@ -357,7 +370,7 @@ def build_identity(workspace, cfg, gpu):
             target_cfg.setdefault("screen", {})["boltz2_env" if provider == "boltz2" else "env"] = cfg_get(
                 cfg, f"structure.{provider}.env")
             try:
-                runtimes["target:" + provider] = _runtime_identity(workspace, target_cfg, provider, reasons)
+                runtimes["target:" + provider] = _runtime_identity(workspace, target_cfg, provider, reasons, worker_gpu)
             except (ValueError, TypeError, OSError, KeyError) as exc:
                 reasons.append(f"target:{provider}: runtime identity unavailable ({type(exc).__name__})")
                 runtimes["target:" + provider] = {"unavailable": True}

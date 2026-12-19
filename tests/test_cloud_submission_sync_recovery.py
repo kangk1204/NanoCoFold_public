@@ -188,3 +188,29 @@ def test_actual_create_validation_failure_is_still_reported_failed(agent):
     assert statuses(agent)[0]["id"] is None and statuses(agent)[0]["state"] == "failed"
     assert "7" in statuses(agent)[0]["error"]
 
+
+
+def test_first_network_error_remains_in_site_status_after_long_log(agent, tmp_path):
+    from nanocofold import network_support as ns
+    from pathlib import Path
+    import io
+    agent.tick()
+    jid=mapping(agent)["remote_id"]
+    j=agent.manager.store.update(jid,state="running",started=100)
+    log=Path(j["log_path"])
+    log.parent.mkdir(parents=True,exist_ok=True)
+    with contextlib.redirect_stderr(io.StringIO()), ns.record_attempt(tmp_path,j):
+        with ns.transfer('PDB','LOOKUP',url='https://private.invalid/secret') as e:
+            e['status']=407
+        for _ in range(70):
+            with ns.transfer('MSA','POLL') as e:
+                e['error']='TIMEOUT'
+    log.write_text("secret\n"+"처리 중입니다\n"*16000+"LAST-LINE\n")
+    agent.tick()
+    text=statuses(agent)[-1]['logs']
+    assert 'HTTP_407' in text.splitlines()[0] and '71' in text.splitlines()[0]
+    assert 'LAST-LINE' in text and len(text.encode())<=64000
+    assert 'secret' not in text and 'private.invalid' not in text
+    agent.manager.store.update(jid,started=200)
+    agent.tick()
+    assert 'HTTP_407' not in statuses(agent)[-1]['logs']

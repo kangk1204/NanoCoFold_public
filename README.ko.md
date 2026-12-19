@@ -2,7 +2,7 @@
 
 [English](README.md) · **한국어**
 
-**[최신 소스](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · 계산 패키지 `0.4.8rc22`
+**[최신 소스](https://github.com/kangk1204/NanoCoFold_public/tree/main)** · 계산 패키지 `0.4.8rc23`
 
 개인용으로 시작하면 터미널에 **접속 주소**가 나옵니다. `#access=` 뒤까지 모두 복사해 여세요. 서버를 다시 시작하면 주소가 바뀝니다. 이 주소는 공유하지 마세요. 공용 MSA 동의는 브라우저별로 저장합니다. 연구실 계정은 로그인한 계정별로 관리합니다.
 
