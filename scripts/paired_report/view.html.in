@@ -1,0 +1,2468 @@
+<!doctype html>
+<html lang="ko">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; worker-src blob:; connect-src 'none'"
+  /><title>나노바디 서열 비교</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: #132f43;
+      background: #f2f6f7;
+      font:
+        16px/1.55 -apple-system,
+        BlinkMacSystemFont,
+        "Apple SD Gothic Neo",
+        "Malgun Gothic",
+        sans-serif;
+      word-break: keep-all;
+      overflow-wrap: anywhere;
+      letter-spacing: -0.25px;
+      --w: #126b9d;
+      --v: #b34d16;
+      --t: #00685d;
+    }
+    main,
+    .wrap {
+      margin: auto;
+      width: min(1220px, 94%);
+    }
+    header {
+      background: #102d40;
+      color: white;
+      padding: 23px 0 28px;
+    }
+    header .top {
+      font-size: 13px;
+      color: #aedbd9;
+      letter-spacing: 1.2px;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: clamp(26px, 3.3vw, 39px);
+      letter-spacing: -1.4px;
+      line-height: 1.3;
+      margin: 17px 0 8px;
+    }
+    header p {
+      color: #dce8ee;
+      max-width: 980px;
+      font-size: 17px;
+    }
+    .row,
+    nav,
+    .top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .flex {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .pair {
+      display: grid;
+      grid-template-columns: 1.17fr 1fr;
+      gap: 16px;
+    }
+    .pair > * {
+      min-width: 0;
+    }
+    nav {
+      margin: 20px 0 15px;
+    }
+    button,
+    select {
+      font: inherit;
+      color: #12364a;
+      background: white;
+      border: 1px solid #c5d5dc;
+      min-height: 39px;
+      padding: 7px 12px;
+      border-radius: 7px;
+      cursor: pointer;
+      max-width: 100%;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    button:hover,
+    select:hover {
+      border-color: var(--t);
+    }
+    button:focus-visible,
+    select:focus-visible,
+    summary:focus-visible {
+      outline: 3px solid #e29631;
+      outline-offset: 3px;
+    }
+    button[aria-pressed="true"] {
+      background: #12485a;
+      color: white;
+      border-color: #12485a;
+    }
+    .tabs button {
+      font-size: 18px;
+      min-width: 108px;
+    }
+    .tabs button[aria-pressed="true"] {
+      background: var(--t);
+    }
+    label {
+      font-weight: 600;
+      font-size: 14px;
+    }
+    section,
+    details,
+    .headline {
+      background: white;
+      border: 1px solid #dbe5e9;
+      border-radius: 12px;
+      padding: 20px;
+      margin-bottom: 16px;
+      min-width: 0;
+    }
+    .headline {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      border-left: 4px solid var(--t);
+      padding: 15px 20px;
+    }
+    .headline strong {
+      color: var(--t);
+      white-space: nowrap;
+      font-size: 19px;
+    }
+    h2 {
+      font-size: 21px;
+      letter-spacing: -0.6px;
+    }
+    h3 {
+      font-size: 16px;
+      margin: 16px 0 6px;
+    }
+    .sub,
+    small,
+    .muted {
+      color: #516976;
+      font-size: 14px;
+    }
+    .sub {
+      margin: 4px 0 12px;
+    }
+    .tiles {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .tile {
+      background: white;
+      border-radius: 10px;
+      padding: 15px 18px;
+      border: 1px solid #dbe5e9;
+      min-width: 0;
+    }
+    .tile strong {
+      font-size: clamp(20px, 2.2vw, 29px);
+      display: block;
+      line-height: 1.4;
+      margin: 4px 0;
+      font-variant-numeric: tabular-nums;
+    }
+    .tile small {
+      display: block;
+    }
+    .wt {
+      color: var(--w);
+    }
+    .var {
+      color: var(--v);
+    }
+    .arr {
+      font-size: 0.8em;
+      color: #8b9faa;
+      padding: 0 0.27em;
+    }
+    .legend {
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      align-items: center;
+      font-size: 14px;
+      margin: 9px 0;
+    }
+    .legend span:before {
+      content: "";
+      display: inline-block;
+      margin-right: 6px;
+      border-radius: 3px;
+      width: 11px;
+      height: 11px;
+      background: var(--clr);
+    }
+    .mode {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .mode button {
+      font-size: 14px;
+      padding: 6px 11px;
+    }
+    .stage {
+      position: relative;
+      height: 380px;
+      overflow: hidden;
+      background: #f7fafb;
+      border-radius: 9px;
+      margin: 9px 0;
+      touch-action: none;
+    }
+    #viewer {
+      inset: 0;
+      position: absolute;
+    }
+    #fallback {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    #viewer canvas {
+      max-width: 100%;
+    }
+    .note {
+      margin-top: 12px;
+      border-radius: 7px;
+      padding: 12px;
+      background: #edf6f5;
+      color: #164c49;
+      font-size: 14px;
+    }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin: 9px 0;
+    }
+    .models label {
+      flex: 1;
+      min-width: 125px;
+    }
+    .models select {
+      display: block;
+      width: 100%;
+      margin-top: 3px;
+    }
+    .models {
+      margin-top: 10px;
+    }
+    #plot {
+      margin: 8px 0;
+    }
+    #plot svg {
+      width: 100%;
+      display: block;
+    }
+    #plot svg text {
+      font-family: inherit;
+      fill: #3f5d6e;
+    }
+    .table {
+      overflow-x: auto;
+      margin-top: 10px;
+      border-radius: 6px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    td,
+    th {
+      padding: 10px 12px;
+      border-bottom: 1px solid #e5edf0;
+    }
+    th {
+      background: #eef4f6;
+      font-weight: 600;
+    }
+    td:first-child,
+    th:first-child {
+      text-align: left;
+      position: sticky;
+      left: 0;
+      background: white;
+    }
+    th:first-child {
+      background: #eef4f6;
+    }
+    tr.sel td {
+      background: #fff3e9;
+      color: #933e16;
+    }
+    tr.ref td {
+      background: #eaf5fc;
+      color: #115983;
+    }
+    td button {
+      border: 0;
+      background: transparent;
+      min-height: 20px;
+      padding: 0;
+      font-weight: 700;
+      color: inherit;
+      text-decoration: underline;
+      text-decoration-style: dotted;
+      text-underline-offset: 4px;
+    }
+    .heat {
+      display: grid;
+      grid-template-columns: 68px repeat(var(--cols), minmax(0, 1fr));
+      gap: 3px;
+      align-items: center;
+      margin: 10px 0 17px;
+    }
+    .heat span {
+      font-size: 13px;
+    }
+    .heat button {
+      padding: 0;
+      line-height: 1.3;
+      min-height: 31px;
+      font-size: 13px;
+      border: none;
+      border-radius: 4px;
+    }
+    .heat button.selected {
+      outline: 2px solid #172f42;
+      outline-offset: 0;
+    }
+    .heat .aa {
+      background: #f0f4f5;
+      font-weight: 600;
+    }
+    .tiny {
+      font-size: 13px;
+    }
+    .mut {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin: 10px 0;
+    }
+    .mut button {
+      font-size: 14px;
+      font-variant-numeric: tabular-nums;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 700;
+    }
+    .method li {
+      margin: 7px 0;
+    }
+    .method {
+      font-size: 14px;
+      color: #3e5a69;
+    }
+    footer {
+      color: #567;
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      padding: 0 0 22px;
+    }
+    pre {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    #mview {
+      color: #32505e;
+      font-size: 14px;
+    }
+    #compareTable {
+      font-size: 14px;
+    }
+    .tabwrap {
+      overflow-x: auto;
+    }
+    input[type="checkbox"] {
+      accent-color: var(--t);
+    }
+    @media (max-width: 940px) {
+      .pair {
+        grid-template-columns: 1fr;
+      }
+      .tiles {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .headline {
+        display: block;
+      }
+      .headline strong {
+        display: block;
+        margin-bottom: 5px;
+      }
+      .stage {
+        height: 410px;
+      }
+      #plot {
+        max-width: 590px;
+        margin: auto;
+      }
+    }
+    @media (max-width: 550px) {
+      section,
+      details,
+      .headline {
+        padding: 14px;
+      }
+      .tiles {
+        gap: 7px;
+      }
+      .tile {
+        padding: 11px 10px;
+      }
+      .tile small {
+        font-size: 12px;
+      }
+      .tile strong {
+        font-size: 19px;
+      }
+      .heat {
+        grid-template-columns: 45px repeat(var(--cols), minmax(0, 1fr));
+        gap: 1px;
+      }
+      .heat button,
+      .heat span {
+        font-size: 10px;
+        min-height: 28px;
+      }
+      .heat button.aa {
+        font-size: 10px;
+        word-break: break-all;
+      }
+      .stage {
+        height: 310px;
+      }
+      .mode button,
+      button,
+      select {
+        font-size: 13px;
+        padding: 6px 9px;
+      }
+      td,
+      th {
+        padding: 8px 9px;
+      }
+      .tabs button {
+        min-width: 94px;
+      }
+      .pair {
+        gap: 0;
+      }
+      header p {
+        font-size: 15px;
+      }
+      h2 {
+        font-size: 19px;
+      }
+      .arr {
+        padding: 0 0.1em;
+      }
+      nav {
+        gap: 12px;
+      }
+    }
+    @media print {
+      header {
+        background: white;
+        color: #102d40;
+      }
+      header p {
+        color: #102d40;
+      }
+      section {
+        break-inside: avoid;
+      }
+      .pair {
+        display: block;
+      }
+      .stage {
+        height: 300px;
+      }
+    }
+    .kept {
+      display: grid;
+      grid-template-columns: 61px 1fr 130px;
+      align-items: center;
+      margin: 6px 0;
+      font-size: 15px;
+      gap: 8px;
+      font-variant-numeric: tabular-nums;
+    }
+    @media (max-width: 540px) {
+      .kept {
+        font-size: 13px;
+        grid-template-columns: 42px 1fr 98px;
+      }
+    }
+    #plot circle {
+      cursor: pointer;
+    }
+    #plot circle:focus,
+    #plot circle:hover {
+      stroke: #102d40;
+      stroke-width: 2px;
+    }
+  </style>
+  <style>
+    body {
+      --w: #2357ad;
+      --v: #b94416;
+      --t: #00635d;
+      background: #f5f7f9;
+      color: #112d40;
+      letter-spacing: -0.32px;
+    }
+    main,
+    .wrap {
+      width: min(1320px, 94%);
+    }
+    header {
+      background: white;
+      padding: 0;
+      border-bottom: 1px solid #d2dee3;
+      color: #102f41;
+    }
+    header .top {
+      padding: 14px 0;
+      color: #415c6d;
+      border-bottom: 1px solid #edf1f4;
+      font-size: 13px;
+      letter-spacing: 0.3px;
+    }
+    header b {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 16px;
+      letter-spacing: -0.4px;
+      color: #10374b;
+    }
+    header h1 {
+      font-size: clamp(25px, 3vw, 36px);
+      margin: 21px 0 8px;
+      letter-spacing: -1.5px;
+    }
+    header p {
+      color: #445f71;
+      font-size: 16px;
+      padding-bottom: 18px;
+      max-width: unset;
+    }
+    .brand {
+      height: 28px;
+      width: 28px;
+    }
+    .tagline {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 1px;
+      color: #007465;
+    }
+    .top .info {
+      color: #526977;
+      font-size: 13px;
+    }
+    .top .info a {
+      color: #175b7c;
+      text-decoration: none;
+    }
+    nav {
+      margin: 17px 0;
+      justify-content: flex-start;
+      gap: 24px;
+    }
+    .tabs {
+      gap: 2px;
+      background: #e3eaf0;
+      border-radius: 11px;
+      padding: 4px;
+    }
+    .tabs button {
+      border-radius: 8px;
+      min-height: 36px;
+      border: none;
+      padding: 5px 15px;
+      background: transparent;
+      color: #4d6979;
+      font-size: 16px;
+    }
+    .tabs button[aria-pressed="true"] {
+      background: #133b52;
+      color: white;
+      box-shadow: 0 2px 5px #18344325;
+    }
+    .navmeta {
+      color: #4d6677;
+      font-size: 14px;
+      margin-left: auto;
+    }
+    .headline {
+      display: none;
+    }
+    .tiles {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      border: 1px solid #dce6eb;
+      border-radius: 10px;
+      gap: 0;
+      margin: 12px 0 8px;
+      overflow: hidden;
+    }
+    .tile {
+      border: 0;
+      border-radius: 0;
+      padding: 10px 14px;
+      background: #f7f9fc;
+    }
+    .tile:nth-child(even) {
+      border-left: 1px solid #dce6eb;
+    }
+    .tile:nth-child(n + 3) {
+      border-top: 1px solid #dce6eb;
+    }
+    .tile strong {
+      font-size: clamp(17px, 1.7vw, 24px);
+      font-weight: 650;
+      line-height: 1.2;
+      margin-bottom: 0;
+      letter-spacing: -0.55px;
+    }
+    .tile small:last-child {
+      display: none;
+    }
+    .tile small {
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .arr {
+      padding: 0 0.4em;
+    }
+    .pair {
+      grid-template-columns: minmax(0, 1.28fr) minmax(0, 1fr);
+      gap: 18px;
+    }
+    section,
+    details {
+      border-radius: 14px;
+      border: 1px solid #dce5ea;
+      box-shadow: 0 2px 5px #32475404;
+    }
+    section {
+      padding: 22px;
+    }
+    h2 {
+      letter-spacing: -0.65px;
+    }
+    .stage {
+      height: clamp(360px, 32vw, 455px);
+      background: #f7fafb;
+      border: 1px solid #e9eff4;
+    }
+    #mview {
+      line-height: 1.65;
+    }
+    #plot {
+      min-height: 120px;
+    }
+    #plot svg {
+      max-height: 245px;
+    }
+    .note {
+      border-radius: 8px;
+      background: #f1f6fa;
+      color: #324d5e;
+      padding: 11px 14px;
+    }
+    #seedTable td,
+    #seedTable th {
+      padding: 6px 11px;
+    }
+    .legend {
+      margin: 8px 0 14px;
+    }
+    .tagline {
+      margin-bottom: 4px;
+    }
+    select,
+    button {
+      min-height: 37px;
+    }
+    .sectionhead {
+      padding: 0 0 10px;
+      border-bottom: 1px solid #dce5eb;
+    }
+    .kept {
+      margin: 14px 0;
+      grid-template-columns: 82px 1fr 145px;
+      gap: 12px;
+    }
+    .kept > div,
+    .kept > div div {
+      border-radius: 999px !important;
+      height: 10px !important;
+    }
+    .kept span:last-child {
+      font-size: 17px;
+      font-variant-numeric: tabular-nums;
+    }
+    .comparisons {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 32px;
+    }
+    .comparisons > div {
+      min-width: 0;
+    }
+    .cap {
+      font-size: 14px;
+      color: #465f6e;
+      padding: 6px 0;
+    }
+    #geom svg {
+      width: 100%;
+      display: block;
+    }
+    #metaLine {
+      font-size: 14px;
+      color: #537186;
+      margin: 7px 0;
+    }
+    .chip {
+      font-size: 13px;
+      display: inline-block;
+      background: #e5f5ef;
+      color: #0f695c;
+      padding: 3px 8px;
+      border-radius: 5px;
+    }
+    #interpret {
+      line-height: 1.55;
+      margin-top: 10px;
+      color: #183e53;
+    }
+    .heat button {
+      min-height: 31px;
+    }
+    .heat button.selected {
+      outline-color: #b22080;
+    }
+    .heat .aa {
+      background: white;
+    }
+    #map {
+      margin: 4px 0;
+    }
+    .barNote {
+      display: flex;
+      gap: 8px;
+      font-size: 14px;
+      align-items: baseline;
+    }
+    .mut button {
+      border-radius: 18px;
+      font-family: ui-monospace, monospace;
+      font-size: 13px;
+    }
+    #footnote {
+      margin-top: 8px;
+    }
+    .weak {
+      font-size: 13px;
+      color: #546e7a;
+    }
+    @media (max-width: 1000px) {
+      .pair,
+      .comparisons {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 0;
+      }
+      .comparisons {
+        gap: 21px;
+      }
+      .navmeta {
+        margin: 0;
+      }
+      .pair > section {
+        margin-bottom: 14px;
+      }
+      .stage {
+        height: 415px;
+      }
+      #plot {
+        max-width: 540px;
+        margin: auto;
+      }
+      .tile strong {
+        font-size: 22px;
+      }
+    }
+    @media (max-width: 580px) {
+      .wrap,
+      main {
+        width: 94%;
+      }
+      header h1 {
+        font-size: 25px;
+        letter-spacing: -1px;
+        margin: 15px 0 6px;
+      }
+      header p {
+        font-size: 14px;
+      }
+      .top .info {
+        font-size: 12px;
+      }
+      .top .info span,
+      .navmeta {
+        display: none;
+      }
+      .tabs {
+        width: 100%;
+      }
+      .tabs button {
+        flex: 1;
+        min-width: 72px;
+      }
+      nav {
+        gap: 8px;
+        margin: 12px 0;
+      }
+      nav > div:nth-child(2) {
+        width: 100%;
+        justify-content: space-between;
+      }
+      section {
+        padding: 13px;
+      }
+      .stage {
+        height: 300px;
+      }
+      .tile {
+        padding: 9px;
+      }
+      .tile strong {
+        font-size: 17px;
+      }
+      .arr {
+        padding: 0 0.2em;
+      }
+      .kept {
+        grid-template-columns: 55px 1fr 94px;
+        gap: 8px;
+      }
+      .kept span:last-child {
+        font-size: 13px;
+      }
+      h2 {
+        font-size: 18px;
+      }
+      .legend {
+        gap: 8px;
+        font-size: 12px;
+      }
+      .heat {
+        grid-template-columns: 36px repeat(var(--cols), minmax(0, 1fr));
+      }
+      .heat button {
+        padding: 0;
+        font-size: 10px;
+        letter-spacing: 0;
+      }
+      .heat span {
+        font-size: 10px;
+      }
+      .stage + .row {
+        font-size: 13px;
+      }
+      .heat button.selected {
+        outline-width: 1.5px;
+      }
+      .mode {
+        gap: 4px;
+      }
+      .mode button {
+        padding: 5px 7px;
+      }
+      .tile small {
+        font-size: 12px;
+      }
+      .tagline {
+        font-size: 11px;
+      }
+    }
+    @media print {
+      header .top {
+        color: #112d40;
+      }
+      nav {
+        margin: 8px;
+      }
+      .navmeta {
+        display: none;
+      }
+    }
+    nav {
+      scroll-margin-top: 16px;
+    }
+    .brief {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+      margin: 20px 0 12px;
+    }
+    .brief > div {
+      background: white;
+      padding: 18px 23px;
+      border: 1px solid #d6e1e7;
+      border-radius: 16px;
+    }
+    .br {
+      display: grid;
+      grid-template-columns: 100px repeat(var(--phases), minmax(0, 1fr));
+      align-items: center;
+      font-size: 14px;
+      gap: 12px;
+      width: 100%;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      padding: 9px 0;
+      border: 0;
+      background: transparent;
+      color: #294459;
+      border-radius: 4px;
+    }
+    .br:first-child {
+      font-weight: bold;
+    }
+    .br span:first-child {
+      text-align: left;
+    }
+    .br span:last-child {
+      color: #055d55;
+    }
+    .br em {
+      font-style: normal;
+      font-weight: 700;
+    }
+    .br i {
+      display: block;
+      height: 4px;
+      border-radius: 3px;
+      margin-top: 3px;
+      background: linear-gradient(90deg, #148479 var(--pc), #eaf1f3 var(--pc));
+    }
+    .br.pick,
+    .br:hover {
+      background: #ecf7f6;
+    }
+    .br small {
+      font-size: 12px;
+      display: block;
+    }
+    .bh {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+    }
+    .bh strong {
+      font-size: 22px;
+    }
+    .bh span {
+      font-weight: 500;
+      color: #476071;
+      font-size: 14px;
+    }
+    .single {
+      font-size: 14px;
+      color: #496373;
+    }
+    .sq {
+      font:
+        14px/1.8 ui-monospace,
+        monospace;
+      word-break: break-all;
+      letter-spacing: 0.5px;
+      margin: 4px 0 10px;
+    }
+    .sq mark {
+      background: #ffe3c8;
+      color: #8d3708;
+      font-weight: 700;
+    }
+    .seqs {
+      padding: 15px 0;
+    }
+    .br[aria-pressed="true"] {
+      box-shadow: none !important;
+      background: #ecf7f6 !important;
+      color: #064f49 !important;
+    }
+    .stage {
+      max-height: 480px;
+    }
+    .go {
+      font-size: 14px;
+      margin-top: 6px;
+    }
+    @media (max-width: 1000px) {
+      .brief {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 10px;
+      }
+      .brief > div {
+        padding: 12px;
+      }
+      .br {
+        font-size: 13px;
+        grid-template-columns: 68px repeat(var(--phases), minmax(0, 1fr));
+        gap: 4px;
+      }
+      .bh span {
+        font-size: 12px;
+      }
+      .br small {
+        font-size: 11px;
+      }
+      .bh strong {
+        font-size: 18px;
+      }
+    }
+    .brief > div,
+    .br,
+    .bh,
+    .kept span,
+    .tabs button,
+    .headline {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    #cand {
+      flex-wrap: wrap;
+      max-width: 100%;
+    }
+    nav select {
+      max-width: 100%;
+    }
+    .bh {
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .heat button {
+      overflow-wrap: anywhere;
+    }
+    .heat,
+    .heat button {
+      min-width: 0;
+    }
+  </style>
+  <header>
+    <div class="wrap">
+      <div class="top">
+        <b
+          ><svg class="brand" viewBox="0 0 32 32" aria-hidden="true">
+            <path
+              d="M5 20 Q17 -4 20 12 T27 10 M5 20 Q6 31 16 21 L23 15"
+              fill="none"
+              stroke="#00796d"
+              stroke-width="3"
+            />
+            <circle cx="5" cy="20" r="4" fill="#153d53" />
+            <circle cx="27" cy="9" r="4" fill="#e58243" /></svg
+          >NanoCoFold　<span class="chip">VHH</span></b
+        >
+        <div class="info">Boltz-2</div>
+      </div>
+      <h1>서열을 바꾼 뒤에도 같은 곳에 닿을까요?</h1>
+      <p id="lead">
+        원본과 변경본의 구조, 접촉 위치, 예측 신뢰도를 비교합니다.
+      </p>
+    </div>
+  </header>
+  <main>
+    <div class="brief" id="brief"></div>
+    <div class="single" id="basis"></div>
+    <nav>
+      <div class="flex tabs" id="cand"></div>
+      <div class="flex">
+        <label for="variant">원본과 비교</label
+        ><select id="variant"></select>
+      </div>
+      <div class="flex">
+        <label for="period">예측 범위</label
+        ><select id="period"></select>
+      </div>
+    </nav>
+    <div class="headline" aria-live="polite" id="summary"></div>
+    <div class="pair">
+      <section>
+        <div class="tagline">01　/　STRUCTURE</div>
+        <div class="row">
+          <h2>두 구조 겹쳐 보기</h2>
+          <select id="align" aria-label="정렬 기준">
+            <option value="0">VHH 백본 기준</option>
+            <option value="1">항원 기준</option>
+          </select>
+        </div>
+        <div class="legend" id="legend"></div>
+        <p class="weak" style="margin-bottom: 10px" id="variantNote"></p>
+        <div class="mode" id="mode">
+          <button data-m="both">겹치기</button><button data-m="wt">원본</button
+          ><button data-m="alt">교체본</button
+          ><button id="focus">접촉부 확대</button
+          ><button id="reset">전체 보기</button>
+        </div>
+        <div class="stage">
+          <div id="viewer"></div>
+          <svg id="fallback" hidden viewBox="0 0 560 380"></svg>
+        </div>
+        <div class="row">
+          <small id="hint">드래그로 회전 · 스크롤로 확대</small
+          ><label><input type="checkbox" id="mutate" /> 바뀐 잔기 표시</label>
+        </div>
+        <div class="flex models">
+          <label class="wt">원본 구조<select id="wt"></select></label
+          ><label class="var">비교 구조<select id="alt"></select></label
+          ><button id="typical">대표 쌍</button>
+        </div>
+        <div class="note" id="mview"></div>
+      </section>
+      <section>
+        <div class="tagline">02　/　CONFIDENCE</div>
+        <h2>구조별 예측 신뢰도</h2>
+        <div id="metaLine"></div>
+        <div class="tiles" id="tiles"></div>
+        <p class="sub">
+          점은 구조 한 개, 굵은 선은 중앙값입니다. 점을 눌러 3D에서 보세요.
+        </p>
+        <select id="metric" aria-label="비교 지표"></select>
+        <div id="plot"></div>
+        <p id="explain" class="note"></p>
+        <h3>Seed별 중앙값</h3>
+        <div class="table"><table id="seedTable"></table></div>
+        <small id="footnote">Seed는 난수 시작값입니다. </small>
+      </section>
+    </div>
+    <section>
+      <div class="tagline">03　/　CONTACTS &amp; GEOMETRY</div>
+      <div class="comparisons">
+        <div>
+          <div class="row">
+            <h2>반복된 접촉이 얼마나 남았나요?</h2>
+            <div class="flex">
+              <select aria-label="거리 기준" id="distance">
+                <option value="5">5 Å 이내</option>
+                <option value="4.5">4.5 Å 이내</option>
+                <option value="4">4 Å 이내</option></select
+              ><select aria-label="반복 기준" id="minimum"></select>
+            </div>
+          </div>
+          <p class="cap">
+            원본에서 반복된 잔기쌍 중 비교본에서도 반복된 비율입니다.
+          </p>
+          <div id="keep"></div>
+          <p class="single" id="exact"></p>
+          <small
+            >같은 두 위치가 다시 만났는지 셉니다. 거리·횟수 설정은 이 그림에만
+            적용됩니다.</small
+          >
+          <p class="note" id="interpret"></p>
+        </div>
+        <div>
+          <h2>원본의 예측 편차와 비교</h2>
+          <p class="cap">같은 단위에서 점이 오른쪽에 있을수록 차이가 큽니다.</p>
+          <div id="geom"></div>
+          <small
+            >VHH의 골격을 맞춘 뒤 각 영역의 Cα 위치 차이를 계산했습니다. 항원
+            위치에는 절편이 휜 정도도 반영됩니다.</small
+          >
+        </div>
+      </div>
+    </section>
+    <section>
+      <div class="tagline">04　/　CONTACT MAP</div>
+      <div class="row">
+        <h2>항원의 어느 부분에 닿았나요?</h2>
+        <label for="kind"
+          >접촉 범위　<select id="kind">
+            <option value="all">나노바디 전체</option>
+            <option value="cdr">CDR만</option>
+          </select></label
+        >
+      </div>
+      <p class="sub" id="heatnote"></p>
+      <div id="map"></div>
+      <p id="residue" class="note" aria-live="polite"></p>
+      <button class="go" id="see3">선택한 위치를 3D에서 보기</button>
+      <h3>나노바디에서 바뀐 위치</h3>
+      <div class="mut" id="mutations"></div>
+      <p class="muted" id="mutDetails"></p>
+      <div id="seqs" class="seqs"></div>
+    </section>
+    <section>
+      <div class="tagline">05　/　VARIANTS</div>
+      <h2>변경안별 비교</h2>
+      <p class="sub">
+        아래 이름을 누르면 위의 구조와 그래프가 바뀝니다. 반복 접촉 유지는 5 Å
+        이내, 구조 수의 7/9 이상으로 고정했습니다. 나머지 지표는 중앙값이며
+        차이는 반올림 전에 계산했습니다.
+      </p>
+      <div class="table"><table id="compareTable"></table></div>
+      <div class="note" id="base"></div>
+    </section>
+    <details>
+      <summary>구조별 수치 · CSV 저장</summary>
+      <p class="sub">
+        구조 번호는 각 실행에서 Boltz-2가 정한 순서입니다. 다른 실행의 같은
+        번호가 같은 구조를 뜻하지는 않습니다.
+      </p>
+      <div class="flex">
+        <button id="csv">전체 지표 CSV</button
+        ><button id="csv2">전체 구조 비교 CSV</button>
+      </div>
+      <div class="table"><table id="all"></table></div>
+    </details>
+    <details>
+      <summary>계산과 해석 기준</summary>
+      <div class="method" id="notes"></div>
+    </details>
+    <footer>
+      <span>내부 검토용　·　외부 전송 없이 열립니다</span
+      ><span>구조 표시　3Dmol.js</span>
+    </footer>
+    <details>
+      <summary>3Dmol.js 라이선스</summary>
+      <pre>LICENSE_INJECT</pre>
+    </details>
+  </main>
+  <script>
+    LIB_INJECT;
+  </script>
+  <script>
+    const full = DATA_INJECT;
+    let D = full;
+  </script>
+  <script>
+    "use strict";
+    const $ = (id) => document.getElementById(id),
+      num = (x, n = 2) => (x == null ? "—" : Number(x).toFixed(n)),
+      med = (a) => {
+        const x = a.filter(Number.isFinite).sort((a, b) => a - b),
+          i = Math.floor(x.length / 2);
+        return !x.length ? null : x.length % 2 ? x[i] : (x[i - 1] + x[i]) / 2;
+      },
+      delta = (a, b, n) =>
+        a == null || b == null ? "—" : (b > a ? "+" : "") + num(b - a, n),
+      uniq = (a) => [...new Set(a)],
+      range = (n) => [...Array(n).keys()];
+    const phases = { old: "1차", new: "추가", all: "전체" };
+    const names = Object.fromEntries(
+      full.variants.map((v) => [
+        v,
+        {
+          __proto__: null,
+          WT: "원본",
+          S: "말단 +S",
+          F1: "부분 교체 _1",
+          F2: "백본 _2",
+        }[v] || v,
+      ]),
+    );
+    const variants = (k) =>
+      Object.keys(full.meta[k].v).filter((v) => v !== "WT");
+    const scopes = ["old", "new", "all"].filter((p) => full.phases[p]);
+    const allRows = full.sensitivity.filter((row) => row[5] === "WT");
+    const frequency = (k, v, p, rad = 5, t = full.thresholds[p]) =>
+      allRows.find(
+        (row) =>
+          row[0] === k &&
+          row[1] === p &&
+          row[3] === rad &&
+          row[4] === t &&
+          row[6] === v,
+      );
+    const pct = (x) => (x == null ? "—" : num(x, 1) + "%");
+    const thresholds = (p) =>
+      full.thresholds[p] + "/" + full.samples * full.phases[p].length;
+    $("period").innerHTML = Object.keys(full.phases)
+      .map(
+        (p) =>
+          '<option value="' +
+          p +
+          '">' +
+          phases[p] +
+          " " +
+          full.models.filter((m) => full.phases[p].includes(m.seed)).length +
+          "개</option>",
+      )
+      .join("");
+    $("basis").textContent =
+      "원본에서 자주 닿던 위치 쌍이 변경 후에도 닿는 비율입니다. 5 Å 이내 접촉을 " +
+      scopes.map((p) => phases[p] + " " + thresholds(p)).join(", ") +
+      " 이상 관찰하면 포함합니다. 변경안을 눌러 구조를 비교하세요.";
+    $("footnote").textContent =
+      "Seed는 난수 시작값입니다. Seed마다 서열별로 " +
+      full.samples +
+      "개 구조를 비교했습니다.";
+    const metrics = {
+      iptm: [
+        "ipTM",
+        3,
+        "ipTM은 항원에 대한 나노바디 배치의 신뢰도입니다. 결합력은 직접 측정해야 합니다.",
+      ],
+      ipsae: [
+        "ipSAE",
+        3,
+        "접촉 부근의 상대 위치를 얼마나 신뢰할 수 있는지 나타냅니다. 높을수록 예측 오차가 작습니다.",
+      ],
+      pae: [
+        "계면 PAE (Å)",
+        2,
+        "결합 부위에서 두 사슬의 상대 위치 오차를 추정한 값입니다. 작을수록 좋습니다.",
+      ],
+      area: [
+        "전체 접촉 면적 (Å²)",
+        0,
+        "항원이 닿아 가려지는 나노바디 쪽 표면적입니다. 넓어져도 결합이 강해졌다고 단정할 수 없습니다.",
+      ],
+      cdr: [
+        "CDR 면적 비율 (%)",
+        1,
+        "전체 접촉 면적 중 항원 인식 고리(CDR)가 차지하는 비율입니다. 전체 면적이 줄어도 비율은 올라갈 수 있습니다.",
+      ],
+      cdrArea: [
+        "CDR 접촉 면적 (Å²)",
+        0,
+        "나노바디의 항원 인식 고리에서 항원과 닿아 가려진 면적입니다.",
+      ],
+      count: [
+        "접촉 잔기쌍 수",
+        0,
+        "양쪽에서 한 개씩 고른 아미노산의 비수소 원자가 5 Å 이내에 있는 쌍의 수입니다.",
+      ],
+      nCDR: [
+        "CDR 접촉 쌍 수",
+        0,
+        "전체 접촉 잔기쌍 중 나노바디 쪽이 CDR에 속한 쌍만 셉니다.",
+      ],
+      plddt: [
+        "계면 pLDDT",
+        1,
+        "접촉 부위 잔기 자체의 형태에 대한 국소 신뢰도입니다.",
+      ],
+      pdockq2: [
+        "pDockQ2",
+        3,
+        "결합면의 구조 품질을 추정한 보조 지표입니다. 공식 ipSAE 스크립트의 max 행 값을 표시합니다.",
+      ],
+      clash: [
+        "2 Å 미만 근접 쌍",
+        0,
+        "두 사슬에서 원자가 2 Å보다 가까운 잔기쌍입니다. 원자 충돌 가능성을 살펴보는 간이 지표입니다.",
+      ],
+      last: [
+        "말단과 항원 간격 (Å)",
+        1,
+        "나노바디의 마지막 잔기와 항원 사이의 최단 비수소 원자 거리입니다.",
+      ],
+    };
+    const keys = Object.keys(full.meta);
+    $("cand").innerHTML = keys
+      .map((k) => '<button data-k="' + k + '">' + k + "</button>")
+      .join("");
+    let K = keys[0],
+      V = null,
+      mode = "both",
+      viewer = null,
+      webgl = true,
+      W,
+      T,
+      ref,
+      alt,
+      selected = null,
+      res = null,
+      zoom = false;
+    const metricKeys = Object.keys(metrics),
+      tag = (x) => x.seed + " · 모델 " + x.i,
+      modelById = (id) => D.models.find((x) => x.id === id),
+      cp = (a, b) => D.comparison[a.id + "|" + b.id],
+      nName = () => K,
+      each = (sel, fn) => document.querySelectorAll(sel).forEach(fn),
+      stat = (a, p) => med(a.map((x) => x.mt[p])),
+      buttonState = (s, attr, v) =>
+        each(s, (e) => e.setAttribute("aria-pressed", e.dataset[attr] === v));
+    const changed = () => {
+      const m = D.meta[K].v,
+        cur = m[V] || m.WT;
+      return range(cur.length)
+        .filter((i) => m.WT[i] !== cur[i])
+        .map((i) => i + 1);
+    };
+    const color = ["#146C9A", "#B54B12"];
+    function overview() {
+      $("brief").innerHTML = keys
+        .map((k) => {
+          const group = full.summary[k];
+          const cols =
+            '<div class="br"><span>접촉 유지</span>' +
+            scopes.map((p) => "<span>" + phases[p] + "</span>").join("") +
+            "</div>";
+          const rows = variants(k)
+            .map(
+              (v) =>
+                '<button class="br" data-candidate="' +
+                k +
+                '" data-v="' +
+                v +
+                '" aria-pressed="' +
+                (K === k && V === v) +
+                '"><span>' +
+                names[v] +
+                "</span>" +
+                scopes
+                  .map((p) => {
+                    const a = frequency(k, v, p);
+                    return (
+                      "<span><em>" +
+                      pct(a[10]) +
+                      "</em><small>" +
+                      (a[7] ? a[9] + " / " + a[7] + "쌍" : "기준 쌍 없음") +
+                      '</small><i style="--pc:' +
+                      (a[10] ?? 0) +
+                      '%"></i></span>'
+                    );
+                  })
+                  .join("") +
+                "</button>",
+            )
+            .join("");
+          return (
+            '<div style="--phases:' +
+            scopes.length +
+            '"><div class="bh"><strong>' +
+            k +
+            "</strong><span>원본 ipTM " +
+            num(group.WT.iptm, 3) +
+            "</span></div>" +
+            cols +
+            rows +
+            "</div>"
+          );
+        })
+        .join("");
+      each(
+        "[data-candidate]",
+        (e) =>
+          (e.onclick = () => {
+            K = e.dataset.candidate;
+            $("period").value = "all";
+            loadGroup(e.dataset.v);
+            document.querySelector("nav").scrollIntoView();
+          }),
+      );
+    }
+    $("period").onchange = loadGroup;
+    $("see3").onclick = () => {
+      $("legend").scrollIntoView({ block: "start" });
+    };
+    function loadGroup(chosen) {
+      let scope = $("period").value;
+      D = {
+        ...full,
+        models: full.models.filter((x) => full.phases[scope].includes(x.seed)),
+        summary: full.period[scope],
+      };
+      const available = variants(K),
+        requested = typeof chosen === "string" ? chosen : $("variant").value;
+      V = available.includes(requested)
+        ? requested
+        : available.includes("F2")
+          ? "F2"
+          : available[0];
+      $("variant").innerHTML = available
+        .map((v) => '<option value="' + v + '">' + names[v] + "</option>")
+        .join("");
+      $("variant").value = V;
+      selected = res = null;
+      zoom = false;
+      mode = "both";
+      $("mutate").checked = false;
+      overview();
+      $("seqs").innerHTML = ["WT", V]
+        .map(
+          (v) =>
+            "<b>" +
+            names[v] +
+            "　" +
+            D.meta[K].v[v].length +
+            ' aa</b><div class="sq">' +
+            [...D.meta[K].v[v]]
+              .map((a, i) =>
+                a !== D.meta[K].v.WT[i] ? "<mark>" + a + "</mark>" : a,
+              )
+              .join("") +
+            "</div>",
+        )
+        .join("");
+      buttonState("#cand button", "k", K);
+      const pool = D.models.filter((x) => x.k === K);
+      T = pool.filter((x) => x.v === V);
+      W = pool.filter((x) => x.v === "WT" && T.some((y) => y.seed === x.seed));
+      const x = D.summary[K][V],
+        base = D.summary[K].WT;
+      const cards = [
+        ["iptm", "ipTM · 배치 신뢰도", ""],
+        ["ipsae", "ipSAE · 계면 신뢰도", ""],
+        ["area", "접촉 면적", " Å²"],
+        ["cdr", "CDR 면적 비율 ", "%"],
+      ];
+      $("tiles").innerHTML = cards
+        .map(([p, label, unit]) => {
+          let a = stat(W, p),
+            b = stat(T, p),
+            r = metrics[p][1];
+          return (
+            '<div class="tile"><small>' +
+            label +
+            unit +
+            '</small><strong><span class="wt">' +
+            num(a, r) +
+            '</span><span class="arr">→</span><span class="var">' +
+            num(b, r) +
+            "</span></strong><small>차이　" +
+            delta(a, b, r) +
+            (a == null || b == null ? "" : unit === "%" ? "%p" : unit) +
+            "</small></div>"
+          );
+        })
+        .join("");
+      const wt = D.meta[K].v.WT,
+        seq = D.meta[K].v[V],
+        loops = Object.values(D.meta[K].cdr).flat();
+      const substitutions = changed().filter((i) => i <= wt.length);
+      const loopChanges = substitutions.filter((i) => loops.includes(i)).length;
+      $("summary").textContent =
+        K +
+        " · " +
+        names[V] +
+        "　각 조건 " +
+        T.length +
+        "개 구조를 비교했습니다. " +
+        (loopChanges
+          ? "CDR " + loopChanges + "곳이 바뀌었습니다."
+          : "CDR 서열은 같습니다.");
+      $("variantNote").textContent =
+        V === "S"
+          ? "원본 끝에 세린(S)을 추가했습니다."
+          : "교체 " +
+            substitutions.length +
+            "곳 · 말단 추가 " +
+            (seq.length - wt.length) +
+            "개";
+      $("legend").innerHTML = ["원본 항원", "원본 VHH", "비교 항원", "비교 VHH"]
+        .map(
+          (v, i) =>
+            '<span style="--clr:' +
+            ["#134a92", "#75abda", "#b74211", "#ffa95d"][i] +
+            '">' +
+            v +
+            "</span>",
+        )
+        .join("");
+      for (const [id, arr] of [
+        ["wt", W],
+        ["alt", T],
+      ]) {
+        arr.sort((a, b) => a.seed - b.seed || a.i - b.i);
+        $(id).innerHTML = arr
+          .map((m) => '<option value="' + m.id + '">' + tag(m) + "</option>")
+          .join("");
+      }
+      $("alt").previousSibling.textContent = names[V];
+      $("mode").querySelector("[data-m=alt]").innerText = names[V];
+      $("base").textContent =
+        "접촉 쌍 유사도는 원본끼리 " +
+        pct(base.overlap) +
+        ", 원본과 변경본은 " +
+        pct(x.overlap) +
+        "입니다. 공통 쌍 수를 두 구조에서 관찰된 고유 쌍 수로 나눴습니다. 비교할 쌍이 없는 경우 —로 표시합니다.";
+      const levels = uniq(
+        allRows
+          .filter((a) => a[0] === K && a[1] === scope && a[6] === V)
+          .map((a) => a[4]),
+      );
+      $("minimum").innerHTML = levels
+        .map(
+          (n) =>
+            '<option value="' +
+            n +
+            '" ' +
+            (n === D.thresholds[scope] ? "selected" : "") +
+            ">" +
+            W.length +
+            "개 중 " +
+            n +
+            "개 이상</option>",
+        )
+        .join("");
+      $("metaLine").innerHTML =
+        '<b class="wt">원본</b>　→　<b class="var">' +
+        names[V] +
+        "</b>　·　각 " +
+        T.length +
+        "개 중앙값";
+      renderTables();
+      plot();
+      heat();
+      typicalPair();
+      retention();
+      geometry();
+    }
+    function retention() {
+      let cut = +$("distance").value,
+        min = +$("minimum").value;
+      const p = $("period").value,
+        item = frequency(K, V, p, cut, min);
+      $("exact").textContent = item[7]
+        ? K +
+          "에서 유지된 " +
+          item[9] +
+          "쌍 중 " +
+          item[11] +
+          "쌍은 아미노산 종류도 같습니다."
+        : "이 기준에서 원본의 반복 접촉 쌍이 없어 유지율을 계산할 수 없습니다.";
+      $("keep").innerHTML = keys
+        .filter((k) => variants(k).includes(V))
+        .map((k) => {
+          const x = frequency(k, V, p, cut, min);
+          return (
+            '<div class="kept"><span>' +
+            k +
+            '</span><div style="height:12px;background:#e4eef0"><div style="height:100%;background:' +
+            (K === k ? "#00766d" : "#829aa9") +
+            ";width:" +
+            (x[10] ?? 0) +
+            '%"></div></div><span style="text-align:right">' +
+            (x[7] ? x[9] + " / " + x[7] + "　" + pct(x[10]) : "—") +
+            "</span></div>"
+          );
+        })
+        .join("");
+    }
+    $("minimum").onchange = retention;
+    $("distance").onchange = retention;
+    function geometry() {
+      let group = D.summary[K],
+        a = group.WT,
+        b = group[V];
+      if (a.cdrRms == null) {
+        $("interpret").innerText =
+          "Seed당 원본이 한 개여서 원본끼리의 편차는 계산할 수 없습니다.";
+        $("geom").textContent =
+          "원본과 변경본의 위치 차이　VHH " +
+          num(b.vhh) +
+          " Å · CDR " +
+          num(b.cdrRms) +
+          " Å · 항원 " +
+          num(b.pose) +
+          " Å";
+        return;
+      }
+      $("interpret").innerText =
+        "CDR 위치 차이는 원본끼리 " +
+        num(a.cdrRms) +
+        " Å, 원본과 " +
+        names[V] +
+        " 사이에서 " +
+        num(b.cdrRms) +
+        " Å입니다. 같은 아미노산 위치가 닿아도 전체 자세는 달라질 수 있습니다.";
+      let s =
+        '<svg viewBox="0 0 500 200" role="img" aria-label="영역별 위치 차이 비교"><circle cx="12" cy="15" r="5" fill="#2357ad"/><text x="24" y="20">원본끼리</text><path d="M143 9l6 6-6 6-6-6z" fill="#bc4819"/><text x="158" y="20">원본과 ' +
+        names[V] +
+        "</text>";
+      ["vhh", "cdrRms", "pose"].forEach((key, i) => {
+        let y = 57 + i * 53,
+          max = Math.max(
+            i == 2 ? 16 : 2.4,
+            Math.ceil(Math.max(a[key], b[key]) * 1.1),
+          ),
+          scale = (x) => 120 + (x / max) * 214,
+          first = scale(a[key]),
+          second = scale(b[key]);
+        s +=
+          '<text x="4" y="' +
+          (y + 4) +
+          '">' +
+          ["VHH 전체", "CDR 고리", "항원 위치"][i] +
+          '</text><path d="M120 ' +
+          y +
+          'H334" stroke="#e4ebf1" stroke-width="5" stroke-linecap="round"/><path d="M' +
+          first +
+          " " +
+          y +
+          "H" +
+          second +
+          '" stroke="#869dac" stroke-width="3"/><circle cx="' +
+          first +
+          '" cy="' +
+          y +
+          '" r="7" fill="#2357ad" stroke="white" stroke-width="1.4"/><path d="M' +
+          second +
+          " " +
+          (y - 8) +
+          'l8 8 -8 8 -8 -8z" fill="#bc4819" stroke="white" stroke-width="1.4"/><text x="341" y="' +
+          (y + 4) +
+          '" font-weight="600"><tspan fill="#2357ad">' +
+          num(a[key]) +
+          '</tspan> → <tspan fill="#b94416">' +
+          num(b[key]) +
+          '</tspan> Å</text><text x="119" y="' +
+          (y + 18) +
+          '" font-size="11" fill="#638091">0</text><text text-anchor="end" x="335" y="' +
+          (y + 18) +
+          '" font-size="11" fill="#638091">' +
+          max +
+          " Å</text>";
+      });
+      $("geom").innerHTML = s + "</svg>";
+    }
+    function typicalPair() {
+      const pairs = W.flatMap((a) =>
+        T.filter((b) => b.seed === a.seed).map((b) => [a, b]),
+      );
+      const cols = ["vhh", "pose", "overlap", "cdrRms"],
+        mid = cols.map((c) => med(pairs.map(([a, b]) => cp(a, b)[c])));
+      function err([a, b]) {
+        return cols.reduce(
+          (z, p, i) =>
+            mid[i] == null
+              ? z
+              : cp(a, b)[p] == null
+                ? z + 1
+                : z + Math.abs(cp(a, b)[p] - mid[i]) / Math.max(0.1, mid[i]),
+          0,
+        );
+      }
+      let [w, t] = pairs.sort((a, b) => err(a) - err(b))[0];
+      $("wt").value = w.id;
+      $("alt").value = t.id;
+      zoom = false;
+      selected = null;
+      display();
+    }
+    function plot() {
+      const p = $("metric").value,
+        [label, d, help] = metrics[p],
+        all = [W, T]
+          .flat()
+          .map((x) => x.mt[p])
+          .filter(Number.isFinite);
+      if (!all.length) {
+        $("plot").textContent = "계산할 수 있는 값이 없습니다.";
+        $("explain").innerText = help;
+        $("seedTable").innerHTML = "";
+        return;
+      }
+      let lo = Math.min(...all),
+        hi = Math.max(...all),
+        pad = Math.max((hi - lo) * 0.15, 0.005);
+      lo = Math.max(0, lo - pad);
+      hi = hi + pad;
+      if (["iptm", "ipsae"].includes(p)) hi = Math.min(1, hi);
+      if (d === 0) {
+        hi = Math.ceil(hi);
+        lo = Math.floor(lo);
+      }
+      let pos = (v) => 192 - (153 * (v - lo)) / (hi - lo);
+      let s =
+        '<svg role="img" aria-label="' +
+        label +
+        ' 분포" viewBox="0 0 440 242">';
+      for (let i = 0; i <= 4; i++) {
+        let v = lo + ((hi - lo) * i) / 4,
+          y = pos(v);
+        s +=
+          '<path d="M58 ' +
+          y +
+          'H432" stroke="#dce7eb"/><text x="50" y="' +
+          (y + 5) +
+          '" text-anchor="end" font-size="13">' +
+          num(v, Math.min(3, d === 0 && hi - lo < 5 ? 2 : d)) +
+          "</text>";
+      }
+      for (let j = 0; j < 2; j++) {
+        let arr = [W, T][j].filter((x) => Number.isFinite(x.mt[p])),
+          cx = j ? 332 : 155,
+          m = stat(arr, p),
+          a = pos(m),
+          c = color[j];
+        if (!arr.length) {
+          s +=
+            '<text x="' +
+            cx +
+            '" y="100" text-anchor="middle">계산값 없음</text>';
+          continue;
+        }
+        s +=
+          '<text x="' +
+          cx +
+          '" y="19" text-anchor="middle" font-size="17" font-weight="700">' +
+          num(m, d) +
+          '</text><rect x="' +
+          (cx - 63) +
+          '" y="' +
+          (a - 2) +
+          '" rx="2" width="126" height="4" fill="' +
+          c +
+          '"/>';
+        arr.forEach((x, i) => {
+          const xx =
+              cx +
+              (i - (arr.length - 1) / 2) *
+                Math.min(13, 154 / Math.max(1, arr.length - 1)),
+            yy = pos(x.mt[p]);
+          s +=
+            '<circle tabindex="0" role="button" data-id="' +
+            x.id +
+            '" aria-label="' +
+            names[x.v] +
+            " " +
+            tag(x) +
+            " " +
+            num(x.mt[p], d) +
+            '" cx="' +
+            xx +
+            '" cy="' +
+            yy +
+            '" r="4.5" fill="' +
+            c +
+            '" stroke="white" stroke-width="1.5"><title>' +
+            tag(x) +
+            " · " +
+            num(x.mt[p], d) +
+            "</title></circle>";
+        });
+        s +=
+          '<text x="' +
+          cx +
+          '" y="222" font-size="15" text-anchor="middle">' +
+          (j ? names[V] : "원본") +
+          "</text>";
+      }
+      $("plot").innerHTML = s + "</svg>";
+      $("explain").innerText = help;
+      each("#plot circle", (e) => {
+        function pickModel() {
+          let x = modelById(e.dataset.id),
+            which = x.v === "WT" ? "wt" : "alt",
+            other = which === "wt" ? "alt" : "wt";
+          $(which).value = x.id;
+          if (modelById($(other).value).seed !== x.seed)
+            $(other).value = (which === "wt" ? T : W).find(
+              (m) => m.seed === x.seed,
+            ).id;
+          mode = "both";
+          zoom = false;
+          display();
+          $("explain").innerText =
+            names[x.v] +
+            " · " +
+            tag(x) +
+            "　" +
+            label +
+            " " +
+            num(x.mt[p], d) +
+            "　" +
+            help;
+          if (innerWidth < 1001) $("legend").scrollIntoView({ block: "start" });
+        }
+        e.onclick = pickModel;
+        e.onkeydown = (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            pickModel();
+          }
+        };
+      });
+      $("seedTable").innerHTML =
+        '<tr><th>Seed</th><th class="wt">원본</th><th class="var">' +
+        names[V] +
+        "</th><th>차이</th></tr>" +
+        uniq(T.map((x) => x.seed))
+          .sort((a, b) => a - b)
+          .map((v) => {
+            let a = stat(
+                W.filter((x) => x.seed == v),
+                p,
+              ),
+              b = stat(
+                T.filter((x) => x.seed == v),
+                p,
+              );
+            return (
+              "<tr><td>" +
+              v +
+              "</td><td>" +
+              num(a, d) +
+              "</td><td>" +
+              num(b, d) +
+              "</td><td>" +
+              delta(a, b, d) +
+              "</td></tr>"
+            );
+          })
+          .join("");
+    }
+    function showRetention(t) {
+      if (t === "WT") return "—";
+      const x = frequency(K, t, $("period").value);
+      return x[7] ? x[9] + " / " + x[7] + " (" + pct(x[10]) + ")" : "—";
+    }
+    function renderTables() {
+      let s = D.summary[K],
+        fields = [
+          "iptm",
+          "ipsae",
+          "pae",
+          "area",
+          "cdr",
+          "clash",
+          "vhh",
+          "cdrRms",
+          "pose",
+          "overlap",
+        ];
+      $("compareTable").innerHTML =
+        "<tr><th>변경안</th><th>반복 접촉 유지</th><th>ipTM</th><th>ipSAE</th><th>PAE Å</th><th>면적 Å²</th><th>CDR %</th><th>근접 쌍</th><th>VHH Å</th><th>CDR Å</th><th>항원 위치 Å</th><th>접촉 쌍 유사도</th></tr>" +
+        ["WT", ...variants(K)]
+          .filter((t) => s[t])
+          .map(
+            (t) =>
+              '<tr class="' +
+              (t === "WT" ? "ref" : t === V ? "sel" : "") +
+              '"><td>' +
+              (t === "WT"
+                ? "원본끼리"
+                : '<button data-change="' + t + '">' + names[t] + "</button>") +
+              "</td><td>" +
+              showRetention(t) +
+              "</td>" +
+              fields
+                .map(
+                  (p) =>
+                    "<td>" +
+                    num(s[t][p], metrics[p]?.[1] ?? (p === "overlap" ? 1 : 2)) +
+                    (p === "overlap" && s[t][p] != null ? "%" : "") +
+                    "</td>",
+                )
+                .join("") +
+              "</tr>",
+          )
+          .join("");
+      each(
+        "[data-change]",
+        (b) =>
+          (b.onclick = () => {
+            $("variant").value = b.dataset.change;
+            loadGroup();
+            $("cand").scrollIntoView({ block: "start" });
+          }),
+      );
+      $("all").innerHTML =
+        "<tr><th>구조</th><th>Seed</th><th>번호</th>" +
+        metricKeys.map((p) => "<th>" + metrics[p][0] + "</th>").join("") +
+        "</tr>" +
+        D.models
+          .filter((x) => x.k === K)
+          .sort(
+            (a, b) => a.v.localeCompare(b.v) || a.seed - b.seed || a.i - b.i,
+          )
+          .map(
+            (m) =>
+              "<tr><td>" +
+              names[m.v] +
+              "</td><td>" +
+              m.seed +
+              "</td><td>" +
+              m.i +
+              "</td>" +
+              metricKeys
+                .map((p) => "<td>" + num(m.mt[p], metrics[p][1]) + "</td>")
+                .join("") +
+              "</tr>",
+          )
+          .join("");
+    }
+    function heat() {
+      let cdr = Object.values(D.meta[K].cdr).flat(),
+        ag = D.meta[K].target;
+      const ct = (row, i) =>
+        row.filter((m) =>
+          m.p.some(
+            ([a, b]) =>
+              a === i && ($("kind").value === "all" || cdr.includes(b)),
+          ),
+        ).length;
+      $("heatnote").innerText =
+        "항원 " +
+        ag.length +
+        "개 잔기 중 원하는 칸을 눌러 보세요. 숫자는 " +
+        T.length +
+        "개 예측 중 접촉한 횟수입니다. 항원 전장 번호로 표시합니다. 분홍색 점은 선택한 항원 위치입니다.";
+      const cols = Math.max(
+        4,
+        Math.min(17, Math.floor(($("map").clientWidth - 60) / 43)),
+      );
+      $("map").innerHTML = range(Math.ceil(ag.length / cols))
+        .map((t) => {
+          let idx = range(Math.min(cols, ag.length - t * cols)).map(
+              (j) => t * cols + j + 1,
+            ),
+            r =
+              '<div class="heat" style="--cols:' +
+              idx.length +
+              ";max-width:" +
+              (68 + idx.length * 74) +
+              'px"><span>위치</span>';
+          r += idx
+            .map(
+              (i) =>
+                '<button class="aa" data-r="' +
+                i +
+                '" title="' +
+                ag[i - 1] +
+                (i + D.offset) +
+                '">' +
+                ag[i - 1] +
+                "<br>" +
+                (i + D.offset) +
+                "</button>",
+            )
+            .join("");
+          [W, T].forEach((ar, l) => {
+            r +=
+              '<span class="' +
+              (l ? "var" : "wt") +
+              '">' +
+              (l ? "비교" : "원본") +
+              "</span>" +
+              idx
+                .map((i) => {
+                  let v = ct(ar, i);
+                  return (
+                    '<button aria-label="' +
+                    (l ? "비교" : "원본") +
+                    " " +
+                    (i + D.offset) +
+                    "번 " +
+                    v +
+                    '회" data-r="' +
+                    i +
+                    '" style="background:rgba(' +
+                    (l ? "181,75,18," : "20,108,154,") +
+                    ((v / ar.length) * 0.92 + 0.05) +
+                    ");color:" +
+                    (v / ar.length > 0.62 ? "white" : "#122837") +
+                    '">' +
+                    v +
+                    "</button>"
+                  );
+                })
+                .join("");
+          });
+          return r + "</div>";
+        })
+        .join("");
+      function pick(i) {
+        res = i;
+        each("[data-r]", (e) =>
+          e.classList.toggle("selected", +e.dataset.r === i),
+        );
+        $("residue").innerText =
+          "항원 " +
+          ag[i - 1] +
+          (i + D.offset) +
+          " · 절편 " +
+          i +
+          "번" +
+          "　·　원본 " +
+          ct(W, i) +
+          "회 → 비교 " +
+          ct(T, i) +
+          "회　·　" +
+          ($("kind").value === "all" ? "VHH 전체" : "CDR만") +
+          " 기준";
+      }
+      each(
+        "[data-r]",
+        (e) =>
+          (e.onclick = () => {
+            pick(+e.dataset.r);
+            draw();
+          }),
+      );
+      pick(
+        res ??
+          range(ag.length)
+            .map((i) => i + 1)
+            .sort(
+              (a, b) =>
+                Math.abs(ct(W, b) - ct(T, b)) - Math.abs(ct(W, a) - ct(T, a)),
+            )[0],
+      );
+      let M = D.meta[K].v,
+        chg = changed();
+      $("mutations").innerHTML =
+        chg
+          .map(
+            (i) =>
+              '<button data-mut="' +
+              i +
+              '">' +
+              (M.WT[i - 1] || "+") +
+              i +
+              M[V][i - 1] +
+              "</button>",
+          )
+          .join("") || "원본과 같은 서열입니다.";
+      $("mutDetails").innerText = chg.length
+        ? "위치를 누르면 두 구조에서 해당 잔기를 볼 수 있습니다. 번호는 VHH 서열 기준입니다."
+        : "";
+      each(
+        "[data-mut]",
+        (e) =>
+          (e.onclick = () => {
+            let i = +e.dataset.mut;
+            selected = selected === i ? null : i;
+            buttonState("[data-mut]", "mut", String(selected));
+            $("mutDetails").innerText = selected
+              ? "VHH " +
+                i +
+                "번이 항원과 닿은 횟수　·　원본 " +
+                (i > M.WT.length
+                  ? "해당 없음"
+                  : W.filter((x) => x.p.some((z) => z[1] === i)).length +
+                    "회") +
+                " → 변경 후 " +
+                T.filter((x) => x.p.some((z) => z[1] === i)).length +
+                "회"
+              : "위치를 누르면 3D에 표시합니다.";
+            draw();
+            $("legend").scrollIntoView({ block: "start" });
+          }),
+      );
+    }
+  </script>
+  <script>
+    const coords = (line) =>
+      [30, 38, 46].map((i) => Number(line.slice(i, i + 8)));
+    const xform = (v, m) =>
+      [0, 1, 2].map(
+        (i) => v[0] * m[0][i] + v[1] * m[1][i] + v[2] * m[2][i] + m[3][i],
+      );
+    function transform(text, m) {
+      return text
+        .split("\n")
+        .map((line) =>
+          line.startsWith("ATOM")
+            ? line.slice(0, 30) +
+              xform(coords(line), m)
+                .map((x) => x.toFixed(3).padStart(8))
+                .join("") +
+              line.slice(54)
+            : line,
+        )
+        .join("\n");
+    }
+    function display() {
+      ref = modelById($("wt").value);
+      alt = modelById($("alt").value);
+      const c = cp(ref, alt),
+        p = $("align").value === "0";
+      each("#plot circle", (e) => {
+        let on = [ref.id, alt.id].includes(e.dataset.id);
+        e.setAttribute("stroke", on ? "#102d40" : "white");
+        e.setAttribute("stroke-width", on ? 2.5 : 1.5);
+      });
+      $("mview").innerHTML =
+        "<b>지금 고른 한 쌍</b>　" +
+        (p
+          ? "VHH 골격을 겹치면 항원 위치 차이가 " + num(c.pose, 1) + " Å입니다."
+          : "항원을 겹치면 VHH 위치 차이가 " + num(c.bPose, 1) + " Å입니다.") +
+        "<br>접촉 쌍　공통 " +
+        c.shared +
+        "개 · 사라짐 " +
+        c.lost +
+        "개 · 새로 생김 " +
+        c.gain +
+        "개<br>VHH 자체 차이 " +
+        num(c.vhh) +
+        " Å · CDR 위치 차이 " +
+        num(c.cdrRms) +
+        " Å" +
+        (ref.seed !== alt.seed ? "<br>서로 다른 Seed를 선택했습니다." : "");
+      draw();
+    }
+    function trace(data) {
+      const all = data.flatMap(([text, j]) =>
+        ["A", "B"].map((ch, i) => ({
+          c: pal[j][i],
+          v: text
+            .split("\n")
+            .filter(
+              (l) =>
+                l.startsWith("ATOM") &&
+                l.slice(12, 16).trim() === "CA" &&
+                l[21] === ch,
+            )
+            .map((l) => [...coords(l), +l.slice(22, 26)]),
+          ch,
+        })),
+      );
+      const focus = all.flatMap((a) =>
+        a.v.filter((p) => !zoom || (a.ch === "B" && focusList.includes(p[3]))),
+      );
+      let lim = [0, 1].map((i) => {
+        let v = focus.map((a) => a[i]);
+        return [Math.min(...v), Math.max(...v)];
+      });
+      let scale = Math.min(
+        500 / (lim[0][1] - lim[0][0] + 3),
+        330 / (lim[1][1] - lim[1][0] + 3),
+      );
+      let xy = (v) =>
+        [0, 1].map(
+          (i) =>
+            (i ? 190 : 280) +
+            (i ? -1 : 1) * scale * (v[i] - (lim[i][0] + lim[i][1]) / 2),
+        );
+      let svg = $("fallback");
+      svg.removeAttribute("hidden");
+      svg.style.display = "block";
+      svg.innerHTML = all
+        .map(
+          (o) =>
+            '<polyline fill="none" stroke="' +
+            o.c +
+            '" stroke-width="3.6" stroke-linejoin="round" points="' +
+            o.v.map((v) => xy(v).join(",")).join(" ") +
+            '"/>' +
+            o.v
+              .filter(
+                (v) =>
+                  (o.ch === "B" &&
+                    (selected
+                      ? [selected]
+                      : $("mutate").checked
+                        ? changed()
+                        : []
+                    ).includes(v[3])) ||
+                  (o.ch === "A" && v[3] === res),
+              )
+              .map(
+                (v) =>
+                  '<circle fill="#ad2784" r="4" cx="' +
+                  xy(v)[0] +
+                  '" cy="' +
+                  xy(v)[1] +
+                  '"/>',
+              )
+              .join(""),
+        )
+        .join("");
+      $("hint").textContent =
+        "현재 브라우저에서 3D를 열 수 없어 Cα 투영도를 표시합니다.";
+    }
+    const pal = [
+      ["#134a92", "#75abda"],
+      ["#b74211", "#ffa95d"],
+    ];
+    let focusList = [];
+    function draw() {
+      buttonState("[data-m]", "m", mode);
+      let c = cp(ref, alt),
+        mat = c.tf[+$("align").value],
+        arr = [];
+      if (mode !== "alt") arr.push([ref.pdb, 0]);
+      if (mode !== "wt") arr.push([transform(alt.pdb, mat), 1]);
+      focusList = uniq([...ref.p, ...alt.p].map((a) => a[1]));
+      $("focus").disabled = !focusList.length && !selected;
+      if ($("focus").disabled) zoom = false;
+      if (!webgl) {
+        trace(arr);
+        return;
+      }
+      try {
+        if (!viewer)
+          viewer = $3Dmol.createViewer($("viewer"), {
+            backgroundColor: "#f7fafb",
+            antialias: true,
+            disableFog: true,
+            defaultcolors: $3Dmol.rasmolElementColors,
+          });
+        $("fallback").style.display = "none";
+        viewer.clear();
+        viewer.removeAllLabels();
+        for (const [text, j] of arr) {
+          const mol = viewer.addModel(text, "pdb");
+          for (let i = 0; i < 2; i++)
+            mol.setStyle(
+              { chain: "AB"[i] },
+              {
+                cartoon: {
+                  color: pal[j][i],
+                  opacity: i && mode === "both" ? 0.65 : 1,
+                  style: "oval",
+                  arrows: true,
+                },
+              },
+            );
+          if ($("mutate").checked)
+            mol.setStyle(
+              { chain: "B", resi: changed() },
+              { stick: { color: j ? "#c73972" : "#335895", radius: 0.19 } },
+              true,
+            );
+          if (selected)
+            mol.setStyle(
+              { chain: "B", resi: selected },
+              {
+                stick: { color: "#9c2783", radius: 0.35 },
+                sphere: { scale: 0.28, color: "#9c2783" },
+              },
+              true,
+            );
+          if (res !== null)
+            mol.setStyle(
+              { chain: "A", resi: res, atom: "CA" },
+              { sphere: { color: "#b91b71", radius: 1.1 } },
+              true,
+            );
+        }
+        viewer.resize();
+        viewer.zoomTo(
+          zoom ? { chain: "B", resi: selected ? [selected] : focusList } : {},
+        );
+        viewer.zoom(zoom ? (selected ? 1.15 : 1.47) : 1.23);
+        viewer.render();
+      } catch (e) {
+        console.error(e.stack);
+        webgl = false;
+        $("viewer").style.display = "none";
+        trace(arr);
+      }
+    }
+    $("variant").onchange = loadGroup;
+    each(
+      "[data-k]",
+      (e) =>
+        (e.onclick = () => {
+          K = e.dataset.k;
+          loadGroup();
+        }),
+    );
+    each(
+      "[data-m]",
+      (e) =>
+        (e.onclick = () => {
+          mode = e.dataset.m;
+          draw();
+        }),
+    );
+    $("align").onchange = display;
+    $("wt").onchange = display;
+    $("alt").onchange = display;
+    $("typical").onclick = typicalPair;
+    $("focus").onclick = () => {
+      zoom = true;
+      draw();
+    };
+    $("reset").onclick = () => {
+      zoom = false;
+      selected = null;
+      buttonState("[data-mut]", "mut", "");
+      $("mutate").checked = false;
+      $("mutDetails").textContent = changed().length
+        ? "위치를 누르면 3D에 표시합니다."
+        : "";
+      draw();
+    };
+    $("mutate").onchange = draw;
+    $("kind").onchange = () => {
+      heat();
+      draw();
+    };
+    $("metric").innerHTML = metricKeys
+      .map((p) => '<option value="' + p + '">' + metrics[p][0] + "</option>")
+      .join("");
+    $("metric").onchange = () => {
+      plot();
+      display();
+    };
+    for (const id of ["csv", "csv2"])
+      $(id).onclick = () => {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(
+          new Blob(["\ufeff" + D[id]], { type: "text/csv;charset=utf-8;" }),
+        );
+        a.download =
+          "paired_" + (id === "csv" ? "structures" : "pairs") + ".csv";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      };
+    $("lead").textContent =
+      "원본과 변경본의 접촉 위치와 예측 신뢰도를 비교합니다. 실제 결합력은 실험으로 확인해야 합니다.";
+    $("notes").innerHTML =
+      "<p>표의 원본끼리 행에서 점수와 면적은 원본 자체의 값입니다. 거리와 유사도는 같은 Seed에서 서로 다른 원본 구조를 짝지은 결과의 중앙값입니다. 변경본은 같은 Seed에서 원본과 변경본의 모든 조합을 비교했습니다. 통합은 각 회차의 모든 쌍을 합쳐 다시 계산합니다.</p><p>대표 쌍은 같은 Seed끼리 짝지은 결과에서 VHH·CDR·항원 위치 차이와 접촉 쌍 유사도가 각각의 중앙값에 종합적으로 가장 가까운 쌍입니다. 3D의 분홍색 점은 접촉표에서 선택한 항원 위치입니다. 접촉표는 항원 전장 번호, 원본 좌표와 CSV는 절편 번호(첫 번째 잔기가 1번)를 씁니다. 표의 Å 단위 구조 차이는 대응하는 Cα 위치의 평균제곱근 편차(RMSD)입니다. 항원 위치 차이는 항원 자체의 휘어짐도 포함합니다.</p>" +
+      D.notes
+        .split("\n")
+        .slice(1)
+        .map((x) => "<p>" + x + "</p>")
+        .join("");
+    loadGroup();
+    let lastWidth = $("map").clientWidth;
+    window.addEventListener("resize", () => {
+      if (lastWidth !== $("map").clientWidth) {
+        lastWidth = $("map").clientWidth;
+        heat();
+      }
+    });
+  </script>
+</html>

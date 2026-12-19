@@ -19,6 +19,10 @@ NanoCoFold 자체 코드에는 별도 공개 라이선스를 부여하지 않습
 Mol* 번들은 사용하지 않는 MP4 초기화를 비활성화했습니다. 변경 방법과 원본 검증은
 `scripts/vendor_molstar.py`에 기록되어 있습니다.
 
+## 구조 비교 도구
+
+[Dunbrack Lab ipSAE v4](https://github.com/DunbrackLab/IPSAE) · [원본 스크립트와 MIT 이용 조건](third_party/ipsae/ipsae.py). 저장된 Boltz-2 예측의 별도 비교 보고서에 사용합니다.
+
 ## 설치 중 별도로 받는 도구·모델
 
 모델 가중치와 대형 데이터베이스는 이 저장소/Release에 포함하지 않습니다.
