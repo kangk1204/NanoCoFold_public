@@ -45,3 +45,10 @@ Open the job and save its diagnostic summary as `NanoCoFold_support_*.txt`. Tab 
 Each worker automatically saves a private `network-*.log` in the job folder per attempt when an instrumented request fails. It retains the first and latest 63 failures, their UTC times, services, operations, error codes, durations and the total count. The summary shows the first and up to three recent errors. When unavailable, the worker log fallback covers its last 128 KiB. Requests that never reached the server, third-party processes and bootstrap failures may require separate evidence.
 
 On the hosted Jobs page, expand **Execution log** to see the first recorded network error and total count for the current attempt. These stay at the top as the log grows. Resuming starts a separate attempt.
+
+## Delays on a shared server
+
+- Save the diagnostic summary before refreshing. Compare the request time with the last queue update. `QUEUE_STALE` means no successful update was found in the past 60 seconds. GPU details reflect the last observation.
+- Short environment checks have separate 10-minute limits for queueing and execution. While the service is running, an independent monitor expires overdue queued checks when the scheduler stalls. These limits do not apply to analyses.
+- After an explicit public MSA rejection (HTTP 429), retry after the UTC time in the log. Four consecutive rejections require at least one hour or the longer provider delay. Never repeat a submission with an uncertain outcome.
+- Give IT the timestamp and error code for certificate errors such as `TLS_CERT` or refused connections (`REFUSED`). Keep certificate verification enabled.

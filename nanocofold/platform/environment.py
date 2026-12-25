@@ -273,9 +273,17 @@ def check_timing(job, now=None):
             "check_seconds": int(elapsed) if elapsed is not None else None}
 
 
-def readiness(workspace: Path, cfg: dict, store, *, gpu: str | None = None, researcher=None) -> dict:
+def readiness(workspace: Path, cfg: dict, store, *, gpu: str | None = None, researcher=None, check_request=None) -> dict:
     scope = environment_scope(workspace, cfg, gpu=gpu)
-    for job in store.list(kind="diagnostics", limit=1000, **({"researcher":researcher} if researcher else {})):
+    if check_request is not None:
+        from .jobs import check_key
+        linked = store.submitted(check_key(researcher, check_request))
+        jobs = [linked[1]] if linked and linked[1].get("researcher") == researcher else []
+    else:
+        jobs = store.list(kind="diagnostics", limit=1000, **({"researcher":researcher} if researcher else {}))
+    for job in jobs:
+        if researcher and job.get("researcher") != researcher:
+            continue
         report = job.get("diagnostics") or {}
         if (job.get("kind") != "diagnostics" or not job.get("environment_only") or
                 (report.get("environment_scope") or job.get("environment_scope") or {}).get("digest") != scope["digest"]):
@@ -285,4 +293,5 @@ def readiness(workspace: Path, cfg: dict, store, *, gpu: str | None = None, rese
                 "wait_reason": check_wait_reason(job),
                 "state": job["state"], "phase": job.get("phase"), "timing": check_timing(job), "checked_at": job.get("finished"),
                 "diagnostics": report, "reason": "passed" if passed else "check_not_passed"}
-    return {"ready": False, "scope": scope, "job_id": None, "reason": "not_checked"}
+    return {"ready": False, "scope": scope, "job_id": None,
+            "reason": "receipt_pending" if check_request is not None else "not_checked"}

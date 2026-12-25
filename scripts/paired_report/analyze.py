@@ -161,6 +161,15 @@ def analyze(f):
     pl_scale = 100 if pl.max() <= 1 else 1
     if not np.isfinite(pae).all() or not np.isfinite(pl).all():
         raise ValueError(f"Nonfinite input in {base}")
+    if np.any(pae < 0):
+        raise ValueError(f"{fn('pae').name}: invalid PAE (negative value)")
+    for left, right in (("0", "1"), ("1", "0")):
+        try:
+            value = conf["pair_chains_iptm"][left][right]
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f"{base}: missing pair ipTM {left} to {right}") from exc
+        if type(value) not in (int, float) or not 0 <= value <= 1:
+            raise ValueError(f"{base}: invalid pair ipTM {left} to {right} (expected 0–1)")
     ipsae, pdockq2 = score_pair(
         scorer,
         f,

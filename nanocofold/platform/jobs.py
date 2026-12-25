@@ -29,7 +29,6 @@ PROFILES = set(INSTALL_PROFILES)
 # Neither limit applies to analyses or full input diagnostics.
 ENVIRONMENT_WAIT_LIMIT = 600
 ENVIRONMENT_RUN_LIMIT = 600
-SUPERVISOR_STALE_SECONDS = 60
 ENVIRONMENT_TIMEOUT_ERROR = "환경 확인 실행이 10분을 초과했습니다. 실행 로그를 확인하고 환경 확인을 다시 시작하세요."
 MSA_REVOKED_ERROR = "공용 MSA 전송 동의가 해제되어 있습니다. 환경·설치에서 다시 동의하거나 MSA 준비 방식을 캐시·로컬 검색으로 바꿔 입력을 다시 검토하세요."
 
@@ -585,6 +584,12 @@ def submission_key(submission):
     return uuid.uuid5(uuid.NAMESPACE_URL, "nanocofold-sites:" + submission).hex
 
 
+def check_key(researcher, request_id):
+    if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        raise ValueError("Invalid environment check request ID")
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"nanocofold-check:{researcher or ''}:{request_id}").hex
+
+
 class JobManager:
     def __init__(self, workspace: Path, *, interval: float = .3):
         self.workspace = Path(workspace).resolve()
@@ -600,6 +605,7 @@ class JobManager:
         self.pending_kill_attempts = {}
         self.observed_descendants: dict[str, list[tuple[int, str | None]]] = {}
         self.lockfile = None
+        self.watchdog = None
         self.catalog_thread = None
         self.catalog_retry_after = {}
         self.next_vhh_backfill = 0.0
@@ -608,12 +614,29 @@ class JobManager:
     def supervisor_status(self):
         # Only the elected supervisor writes this marker after successful ticks.
         # A standby HTTP server can report the same health without owning the lock.
-        try:
-            last = (self.store.root / "supervisor.heartbeat").stat().st_mtime
-        except OSError:
-            last = None
-        return {"healthy": last is not None and 0 <= time.time() - last < SUPERVISOR_STALE_SECONDS,
-                "last_tick": last, "stale_after_seconds": SUPERVISOR_STALE_SECONDS}
+        from ..network_support import queue_health
+        return queue_health(self.store.root)
+
+    def _expire_stalled_checks(self):
+        # A stalled scheduler cannot enforce its own deadline. Never launch,
+        # cancel or retry anything here. The queued-state guard races safely
+        # with normal dispatch, cancellation and a second web server.
+        status = self.supervisor_status()
+        if status["healthy"]:
+            return
+        for job in self.store.list(kind="diagnostics", states={"queued"}):
+            timeout = self._check_timeout(job, time.time(), job.get("gpu_reading"))
+            if timeout:
+                self.store.update(job["id"], expected_states={"queued"},
+                                  expected_history_length=len(job.get("history", [])),
+                                  queue_stalled=True, queue_last_tick=status["last_tick"], **timeout)
+
+    def _watch_deadlines(self):
+        while not self.stop_event.wait(5):
+            try:
+                self._expire_stalled_checks()
+            except Exception as exc:
+                print(f"[queue watchdog] {type(exc).__name__}", file=sys.stderr, flush=True)
 
     def start(self):
         if self.thread and self.thread.is_alive():
@@ -621,12 +644,16 @@ class JobManager:
         self.stop_event.clear()
         self.thread = threading.Thread(target=self._loop, name="nanocofold-queue", daemon=True)
         self.thread.start()
+        self.watchdog = threading.Thread(target=self._watch_deadlines, name="check-deadlines", daemon=True)
+        self.watchdog.start()
 
     def close(self):
         # Workers deliberately survive an HTTP server shutdown.
         self.stop_event.set()
         if self.thread:
             self.thread.join(timeout=5)
+        if self.watchdog:
+            self.watchdog.join(timeout=5)
         if self.catalog_thread:
             self.catalog_thread.join(timeout=5)
 
@@ -639,6 +666,16 @@ class JobManager:
                 import fcntl
                 with (self.store.root / "environment-submit.lock").open("a+") as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX)
+                    if "check_request" in payload:
+                        import hashlib
+                        key = check_key(payload.get("researcher"), payload["check_request"])
+                        digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+                        linked = self.store.submitted(key)
+                        if linked:
+                            if linked[0] != digest or linked[1].get("researcher") != payload.get("researcher"):
+                                raise ValueError("Environment request already used with different settings")
+                            return linked[1]
+                        return self._create(payload, kind=kind, identifier=key, submission_hash=digest)
                     return self._submit(payload, kind=kind)
             return self._submit(payload, kind=kind)
 
@@ -722,6 +759,11 @@ class JobManager:
                             and pending.get("mock") == bool(cfg["run"].get("mock"))
                             and pending.get("mode") == cfg["run"]["mode"]
                             and pending.get("environment_scope") == scope):
+                        if submission_hash:
+                            # Record a second tab joining an existing check.
+                            with self.store.connect() as db:
+                                db.execute("INSERT INTO submission_links VALUES(?,?,?)",
+                                           (identifier, submission_hash, pending["id"]))
                         return pending
         run_dir = self.workspace / "runs" / identifier if kind == "analysis" else None
         folder.mkdir(parents=True, exist_ok=True)

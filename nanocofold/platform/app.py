@@ -995,7 +995,7 @@ if (key) {
             # Result sharing never grants access to another researcher's logs.
             if request.state.researcher and record.get("researcher") != request.state.researcher:
                 raise HTTPException(404, "Job not found")
-        return {"summary": network_support.summary(workspace, record, lang, __version__) + "\nBuild " + build_id}
+        return {"summary": network_support.summary(workspace, record, lang, __version__, supervisor=manager.supervisor_status()) + "\nBuild " + build_id}
 
     @app.get("/api/jobs/{identifier}/logs")
     def job_logs(identifier: str, request: Request, offset: int = 0):
@@ -1050,7 +1050,8 @@ if (key) {
         cfg = normalized_installation_config(workspace, payload.get("config"), mode=payload.get("mode"))
         from .jobs import allowed_gpu
         gpu = allowed_gpu(payload.get("gpu", os.environ.get("NANOCOFOLD_GPU", "0")))
-        result = await asyncio.to_thread(readiness, workspace, cfg, manager.store, gpu=gpu, researcher=request.state.owner)
+        result = await asyncio.to_thread(readiness, workspace, cfg, manager.store, gpu=gpu,
+                                         researcher=request.state.researcher, check_request=payload.get("check_request"))
         if request.state.researcher and not request.state.admin:
             from ..utils.presentation import portable_metadata
             result = portable_metadata(result, root=workspace)

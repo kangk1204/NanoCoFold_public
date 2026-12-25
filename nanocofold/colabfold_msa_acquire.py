@@ -14,6 +14,7 @@ import hashlib
 import http.client
 import io
 import json
+import math
 import os
 import re
 import tarfile
@@ -179,7 +180,7 @@ def _lock(path, *, sleep, timeout=120, check_budget=lambda: None):
         os.close(descriptor)
 
 
-def _delay(response, attempt, sleep):
+def _retry_seconds(response, attempt):
     raw = next((value for key, value in response.headers.items() if key.lower() == "retry-after"), None)
     delay = min(60.0, 2.0 * 2 ** min(attempt, 5))
     if raw is not None:
@@ -190,7 +191,33 @@ def _delay(response, attempt, sleep):
                 delay = (parsedate_to_datetime(raw) - datetime.now(timezone.utc)).total_seconds()
             except (ValueError, TypeError, OverflowError):
                 pass
-    sleep(max(.1, min(60.0, delay)))
+    return max(.1, delay) if math.isfinite(delay) else 60.0
+
+
+def _delay(response, attempt, sleep):
+    sleep(min(60.0, _retry_seconds(response, attempt)))
+
+
+def _retry_notice(until, status=429):
+    when = datetime.fromtimestamp(until, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    return MSAAcquisitionError(f"MSA HTTP {status} · 재시도 가능 시각 / Retry after {when}")
+
+
+def _wait_for_retry(state, path, response, attempt, sleep, *, exhausted=False):
+    # Save before sleeping so a restart cannot bypass the provider's deadline.
+    delay = _retry_seconds(response, attempt)
+    if exhausted and response.status == 429:
+        delay = max(3600, delay)
+    now = time.time()
+    state["retry_at"] = min(32503679999, math.ceil(now + delay))
+    state["retry_status"] = response.status
+    _save(path, state)
+    if exhausted or delay > 60:
+        raise _retry_notice(state["retry_at"], response.status)
+    sleep(delay)
+    state.pop("retry_at", None)
+    state.pop("retry_status", None)
+    _save(path, state)
 
 
 def _document(response):
@@ -425,11 +452,31 @@ def _acquire_monomers(cache_dir, queries, *, approved_sequences, authorization_k
         if not archive_path.exists() and not allow_network:
             raise MSAAcquisitionError("Verified public MSA cache missing; explicit public acquisition is disabled")
         transport = transport or OfficialTransport()
+        retry_at = state.get("retry_at")
+        if "retry_at" in state:
+            until = retry_at
+            if type(until) is not int or not 0 < until < 32503680000 or state.get("retry_status") not in (429,502,503,504):
+                raise MSAAcquisitionError("Invalid MSA retry receipt")
+            if until > time.time():
+                raise _retry_notice(until, state["retry_status"])
+            state.pop("retry_at")
+            state.pop("retry_status")
         if "ticket_id" not in state:
-            if state["status"] == "rate_limited" and state["requests"]["post"] >= 4:
-                raise MSAAcquisitionError("Public MSA service rate limited; bounded POST retries exhausted")
-            # Rejections are bounded across process restarts, not per call.
-            for attempt in range(state["requests"]["post"], 4):
+            # Only a definitive HTTP rejection opens another window. Never
+            # erase cumulative counts, ambiguous submissions or accepted IDs.
+            total = state["requests"]["post"]
+            start = state.get("window_start", 0)
+            if type(start) is not int or not 0 <= start <= total:
+                raise MSAAcquisitionError("Invalid MSA retry window")
+            if total - start >= 4:
+                if state["status"] != "rate_limited":
+                    raise MSAAcquisitionError("Invalid MSA submission history")
+                # Pre-upgrade rejections have no deadline. Use receipt time.
+                until = retry_at or math.ceil(receipt_path.stat().st_mtime + 3600)
+                if until > time.time():
+                    raise _retry_notice(until)
+                state["window_start"] = start = total
+            for attempt in range(total - start, 4):
                 check_budget()
                 state["status"] = "submitting"
                 state["requests"]["post"] += 1
@@ -439,10 +486,7 @@ def _acquire_monomers(cache_dir, queries, *, approved_sequences, authorization_k
                     response = transport.request("POST", "/ticket/msa", data={"q": "".join(f">{101+i}\n{seq}\n" for i, seq in enumerate(batch_queries)), "mode": "env"}, timeout=(connect_timeout, read_timeout))
                     if response.status == 429:
                         state["status"] = "rate_limited"
-                        _save(receipt_path, state)
-                        if state["requests"]["post"] >= 4:
-                            raise MSAAcquisitionError("Public MSA service rate limited; bounded POST retries exhausted")
-                        _delay(response, attempt, sleep)
+                        _wait_for_retry(state, receipt_path, response, attempt, sleep, exhausted=attempt == 3)
                         continue
                     if response.status != 200:
                         raise UncertainSubmission("MSA POST outcome is uncertain; no automatic resubmission")
@@ -479,15 +523,18 @@ def _acquire_monomers(cache_dir, queries, *, approved_sequences, authorization_k
                 _save(receipt_path, state)
                 try:
                     response = transport.request("GET", path, timeout=(connect_timeout, read_timeout))
-                except (OSError, TimeoutError, http.client.HTTPException):
-                    if attempt == 4:
-                        raise MSAAcquisitionError("MSA GET timed out; ticket retained for resume")
+                except (OSError, http.client.HTTPException) as exc:
+                    code = network_code(exc) or "CONNECT"
+                    if attempt == 4 or code.startswith("TLS") or code in ("PROXY", "HTTP_407"):
+                        failure = MSAAcquisitionError(
+                            f"MSA {counter} failed ({code}); ticket retained for resume"
+                        )
+                        failure.ncf_network = ("MSA", counter.upper(), code)
+                        raise failure from None
                     _delay(Response(503, {}, b""), attempt, sleep)
                     continue
                 if response.status in (429, 502, 503, 504):
-                    if attempt == 4:
-                        raise MSAAcquisitionError("MSA GET retries exhausted; ticket retained for resume")
-                    _delay(response, attempt, sleep)
+                    _wait_for_retry(state, receipt_path, response, attempt, sleep, exhausted=attempt == 4)
                     continue
                 if response.status != 200:
                     raise MSAAcquisitionError(f"MSA GET failed HTTP {response.status}; ticket retained")

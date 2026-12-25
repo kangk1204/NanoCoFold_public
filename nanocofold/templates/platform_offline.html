@@ -1984,6 +1984,9 @@ const NCF_TRANSLATIONS = Object.freeze({
   "GPU 설정 확인 필요": "Check GPU settings",
   "관리자에게 GPU 잠금 폴더의 경로와 쓰기 권한을 확인해 달라고 요청하세요.": "Ask your administrator to check the GPU lock folder path and write permissions.",
   "예약할 수 있는 GPU 메모리를 초과했습니다. 관리자에게 예약량 조정을 요청하세요.": "The GPU memory request exceeds the device limit. Ask your administrator to reduce the reservation.",
+  "점검 시간 한도 10분을 넘겼습니다. 점검을 시작했지만 끝나지 않았습니다. 진단 요약을 저장하세요.": "The check started but exceeded its 10-minute limit. Save the diagnostic summary.",
+  "서버의 접수 기록을 확인하고 있습니다. 같은 요청을 다시 보내지 않습니다.": "Looking up your receipt. The request will not be sent again automatically.",
+  "대기열 갱신이 지연됩니다. 마지막 관측 기록입니다.": "Queue updates are delayed. Last observation only.",
   "환경 확인 시작을 기다리다가 10분이 지났습니다. 다시 시도해 주세요.": "The check could not start within 10 minutes. Please try again.",
   "환경 확인 대기 한도 10분": "Checks wait up to 10 minutes",
   "다른 작업의 GPU 예약이 끝나기를 기다립니다.": "Waiting for another task to release its GPU reservation.",
@@ -7058,6 +7061,8 @@ function renderEnvironmentStatus() {
     : state.environmentLoading ? "환경 확인 기록을 불러오고 있습니다."
     : env.state === "cancelled" ? "환경 확인을 취소했습니다. 필요할 때 다시 시작하세요."
     : env.state === "interrupted" ? "환경 확인이 중단됐습니다. 다시 시작하세요."
+    : env.phase === "environment_timeout" ? "점검 시간 한도 10분을 넘겼습니다. 점검을 시작했지만 끝나지 않았습니다. 진단 요약을 저장하세요."
+    : env.reason === "receipt_pending" ? "서버의 접수 기록을 확인하고 있습니다. 같은 요청을 다시 보내지 않습니다."
     : env.phase === "gpu_wait_timeout" ? "환경 확인 시작을 기다리다가 10분이 지났습니다. 다시 시도해 주세요."
     : env.phase === "gpu_policy" ? (env.wait_reason ? environmentWaitMessage(env.wait_reason) : "GPU 설정 확인 필요")
     : env.phase === "gpu_telemetry" ? (env.wait_reason === "policy" ? environmentWaitMessage("policy") : "GPU 상태를 읽지 못했습니다. 관리자에게 GPU 연결을 확인해 달라고 요청하세요.")
@@ -7067,7 +7072,9 @@ function renderEnvironmentStatus() {
     : "이 설정의 환경 확인 기록이 없습니다. 처음 한 번 환경 확인을 시작하세요.");
   I18N.text($("environment-status"), !waiting && !state.environmentLoading && env.phase === "gpu_wait_timeout" && env.wait_reason
     ? I18N.concat([statusText, " ", I18N.term("대기 사유"), " · ", I18N.term(environmentWaitMessage(env.wait_reason))])
-    : statusText);
+    : env.phase === "waiting_for_gpu" && state.queueStale
+      ? I18N.concat([I18N.term("대기열 갱신이 지연됩니다. 마지막 관측 기록입니다."), " ", statusText])
+      : statusText);
   $("diagnose-environment").disabled = waiting || state.environmentLoading;
   $("environment-mode").disabled = state.environmentSubmitting;
   I18N.text($("diagnose-environment"), I18N.term(ready ? "환경 다시 확인" : "환경 확인 시작"));
@@ -7101,8 +7108,13 @@ async function refreshEnvironmentStatus() {
   renderEnvironmentStatus();
   const current = () => request === state.environmentRequest && key === JSON.stringify(environmentPayload());
   try {
-    const status = await api("/api/environment/status", payload, {timeoutMs: 15000, readOnly: true});
+    const receipt = state.checkReceipt?.key === key ? state.checkReceipt : null;
+    const query = receipt ? {...payload, check_request:receipt.id} : payload;
+    const status = await api("/api/environment/status", query, {timeoutMs: 15000, readOnly: true});
     if (!current()) return;
+    if (receipt && status.job_id && !["queued", "running", "cancelling"].includes(status.state)) {
+      state.checkReceipt = null;
+    }
     state.environment = status;
     state.environmentJob = ["queued", "running", "cancelling"].includes(status.state) ? status.job_id : null;
   } catch (error) {
@@ -7137,15 +7149,26 @@ async function submitDiagnostic() {
     renderInputReadiness();
   }
   renderEnvironmentStatus();
+  const key = JSON.stringify(payload);
+  const id = state.checkReceipt?.key === key ? state.checkReceipt.id
+    : globalThis.crypto?.randomUUID?.().replaceAll("-", "");
+  state.checkReceipt = id ? {key, id} : null;
+  let failure;
   try {
-    await api("/api/environment/check", payload);
+    await api("/api/environment/check", id ? {...payload, check_request:id} : payload, {timeoutMs:30000});
+  } catch (error) {
+    if (error.responseRejected) state.checkReceipt = null;
+    failure = error;
   } finally {
     state.environmentSubmitting = false;
     // Query the currently selected purpose, even if navigation changed it while
     // submission was pending. Never attach a different purpose's returned job.
     await refreshEnvironmentStatus();
-    if (state.input && !state.input.config.run.mock) await readInputReadiness(state.input);
+    if (state.input && !state.input.config.run.mock && state.environment?.reason !== "receipt_pending")
+      await readInputReadiness(state.input);
   }
+  if (failure && (failure.responseRejected || !id || key !== state.environmentKey || !state.environment?.job_id))
+    throw failure;
   // Stay on the separate environment page. Input review never submits this job.
 }
 /* CANCEL_CONFIRMATION_START */
@@ -7302,7 +7325,8 @@ async function refreshJobs() {
   try {
     const page = await api("/api/jobs", undefined, {timeoutMs: 15000});
     const alert = $("supervisor-alert");
-    if (alert) alert.hidden = page.supervisor?.healthy !== false;
+    state.queueStale = page.supervisor?.healthy === false;
+    if (alert) alert.hidden = !state.queueStale;
     state.jobs = [...new Map([...(page.jobs || []), ...(page.active_jobs || [])].map(job => [job.id, job])).values()]
       .sort((a, b) => b.created - a.created || String(b.id).localeCompare(String(a.id)));
     if (state.lastRequest && !state.restoringReceipt && state.receiptKnown !== state.lastRequest) {
@@ -7322,7 +7346,7 @@ async function refreshJobs() {
         if (state.input && !state.input.config.run.mock) await readInputReadiness(state.input);
       }
     }
-    if (state.environment?.reason === "status_unavailable") await refreshEnvironmentStatus();
+    if (["status_unavailable","receipt_pending"].includes(state.environment?.reason)) await refreshEnvironmentStatus();
     else if (state.currentView === "environment") await refreshIdleEnvironment();
     const checkCaption = job => job.diagnostics?.ok === true ? "환경 확인 통과"
       : job.diagnostics?.ok === false ? "환경 확인 미충족" : "점검 결과 미기록";
@@ -7540,7 +7564,9 @@ function selectLoadedResult(summary) {
 async function refreshResults() {
   if (offline) return;
   try {
-    const data = await api("/api/results");
+    const request = state.resultsRequest = (state.resultsRequest || 0) + 1;
+    const data = await api("/api/results", undefined, {timeoutMs:15000});
+    if (request !== state.resultsRequest) return;
     const current = state.result?.id;
     const choices = data.results.map(resultChoice);
     options(
@@ -9309,6 +9335,7 @@ function setupExplorer() {
   action("export-result", exportResult);
 }
 let activeBatch = null, batchBusy = false, batchSelected = [], batchInputRevision = 0;
+let batchReadVersion = 0, pendingBatchRead = null;
 function syncBatchFields() {
   const json = $("batch-format").value === "json", mode = $("batch-mode").value;
   for (const node of document.querySelectorAll("[data-batch-field]"))
@@ -9349,6 +9376,7 @@ async function saveMsaConsent(allowed) {
 }
 function resetBatchReview(clearExample = true) {
   batchInputRevision++;
+  batchReadVersion++;
   activeBatch = null; batchSelected = [];
   if (clearExample) {
     $("batch-tutorial-summary").hidden = true;
@@ -9425,9 +9453,25 @@ function renderBatch(batch) {
   I18N.text($("batch-next-step"), batch.selected && retryMissing ? I18N.term("일부 항목을 제출하지 못했습니다. 항목별 오류를 확인한 뒤 미제출 항목 다시 제출을 누르세요. 이미 등록된 작업은 같은 작업으로 연결됩니다.") : batch.selected ? I18N.term("4단계 · 계산을 제출했습니다. 완료된 행의 결과 열기를 누르세요. 실행 중 상태는 자동으로 갱신됩니다.") : batch.rows.some(row => row.error) ? I18N.term("2단계 · 검토 오류가 있습니다. 아래 항목별 오류를 확인하고 입력을 수정한 뒤 다시 검토하세요.") : I18N.term("3단계 · 입력 검토 완료, 계산 미제출입니다. 실행할 항목을 확인하고 선택한 분석 실행을 누르세요."));
   $("batch-cancel").disabled=(!!state.researcher && (batch.researcher!==state.researcher || batch.rows.some(row=>row.job && ["queued","running","cancelling"].includes(row.job.state) && row.job.researcher!==state.researcher)))||batchBusy||!batch.rows.some(r=>r.job&&['queued','running'].includes(r.job.state));
 }
-async function refreshBatchHistory(){const data=await api("/api/batches");const node=$("batch-history");node.replaceChildren();for(const batch of data.batches){const button=el("button",I18N.concat([batch.name+" · "+batch.rows.length, I18N.term("개")]));button.onclick=async()=>renderBatch(await api("/api/batches/"+batch.id,undefined,{timeoutMs:15000}));node.append(button);}if(!data.batches.length)I18N.text(node, I18N.term("아직 검토한 배치가 없습니다."));}
+async function readBatch(id, automatic = false) {
+  if (batchBusy || (automatic && pendingBatchRead !== null)) return;
+  const version = ++batchReadVersion;
+  pendingBatchRead = version;
+  try {
+    const next = await api("/api/batches/"+id, undefined, {timeoutMs:15000});
+    if (version === batchReadVersion && !batchBusy && next.id === id) renderBatch(next);
+  } catch (error) {
+    if (version === batchReadVersion) {
+      I18N.text($("batch-activity"), I18N.concat([I18N.term("마지막 상태를 표시합니다. "), error.message]));
+    }
+  } finally {
+    if (pendingBatchRead === version) pendingBatchRead = null;
+  }
+}
+async function refreshBatchHistory(){const data=await api("/api/batches",undefined,{timeoutMs:15000});const node=$("batch-history");node.replaceChildren();for(const batch of data.batches){const button=el("button",I18N.concat([batch.name+" · "+batch.rows.length, I18N.term("개")]));button.onclick=()=>readBatch(batch.id);node.append(button);}if(!data.batches.length)I18N.text(node, I18N.term("아직 검토한 배치가 없습니다."));}
 async function batchAction(message, fn) {
   if (batchBusy) return;
+  batchReadVersion++;
   batchBusy = true;
   const started = Date.now(), update = () => { I18N.text($("batch-activity"), I18N.concat([message + " · " + Math.floor((Date.now() - started) / 1000), I18N.term("초")])); };
   const editable = ["batch-review", "batch-file", "batch-content", "batch-mode", "batch-format", "batch-name", "batch-library", "batch-wt", "batch-partners", "batch-api-consent", "batch-use-config", "batch-example", "load-tutorial", "tutorial-mode"];
@@ -9449,7 +9493,9 @@ async function batchAction(message, fn) {
 }
 
 function initBatch(){
-  setInterval(async()=>{if(batchBusy||document.hidden||$("view-batch").hidden||!activeBatch)return;const id=activeBatch.id;try{const next=await api("/api/batches/"+id);if(activeBatch?.id===id&&!batchBusy)renderBatch(next);}catch(e){I18N.text($("batch-activity"), I18N.concat([I18N.term("마지막 상태를 표시합니다. "), e.message]));}},4000);
+  setInterval(() => {
+    if (!document.hidden && !$("view-batch").hidden && activeBatch) void readBatch(activeBatch.id, true);
+  }, 4000);
   const reset=()=>resetBatchReview();
   syncBatchFields();
   $("batch-api-consent").addEventListener("change", event => saveMsaConsent(event.target.checked));
@@ -9469,7 +9515,7 @@ function initBatch(){
   $("batch-example").onclick=()=>{$("batch-format").value="json";$("batch-content").value=JSON.stringify({version:1,mode:"design",name:"CPU 배치 데모",mock:true,targets_fasta:">target-1\nACDEFGHIKLMNPQRSTVWY\n>target-2\nACDEFGHIKLMNPQRSTVWY\n",config:{design:{num_designs:1},screen:{tier2_n:1},rank:{final_n:1}}},null,2);reset();};
   $("batch-review").onclick=()=>batchAction("배치 입력을 검토하고 있습니다. 계산은 시작하지 않습니다",async()=>{let payload;if($("batch-format").value==="json")payload=JSON.parse($("batch-content").value);else payload={version:1,mode:$("batch-mode").value,name:$("batch-name").value,targets_fasta:$("batch-content").value,...($("batch-mode").value==="screen"?{vhh_fasta:$("batch-library").value}:{}),...($("batch-mode").value==="mature"?{wt_fasta:$("batch-wt").value}:{}),...($("batch-mode").value==="complex"?{partners_fasta:$("batch-partners").value}:{})};if($("batch-use-config").checked){if(!state.input)throw Error("단일 분석에서 조건을 먼저 검토하세요.");delete payload.config;payload.input_id=state.input.id;}payload.api_consent=$("batch-api-consent").checked;renderBatch(await api("/api/batches/review",payload));$("batch-content").removeAttribute("aria-invalid");await refreshBatchHistory();});
   $("batch-submit").onclick=()=>batchAction("검토한 배치를 제출하고 있습니다",async()=>{if(!activeBatch)throw Error("배치를 먼저 검토하세요.");renderBatch(await api("/api/batches/"+activeBatch.id+"/submit",{review_sha256:activeBatch.review_sha256,selected:activeBatch.selected||batchSelected,...(activeBatch.budget_seconds!==undefined?{budget_seconds:activeBatch.budget_seconds}:{})},{timeoutMs:30000}));});
-  $("batch-refresh").onclick=async()=>{try{if(activeBatch)renderBatch(await api("/api/batches/"+activeBatch.id));await refreshBatchHistory();}catch(e){notice(e.message,true);}};
+  $("batch-refresh").onclick=async()=>{try{if(activeBatch)await readBatch(activeBatch.id);await refreshBatchHistory();}catch(e){notice(e.message,true);}};
   $("batch-cancel").onclick=async()=>{
     if(batchBusy||!activeBatch)return;
     const batchId=activeBatch.id, batchName=activeBatch.name, generation=batchCancellationGeneration(activeBatch);
@@ -9916,7 +9962,8 @@ async function boot() {
   // Restore the last independent installation check without submitting work.
   await refreshEnvironmentStatus();
   await refreshJobs();
-  await refreshResults();
+  // Historical results are optional. A slow catalog must not block navigation or job polling.
+  void refreshResults();
   const requested = new URLSearchParams(window.location.search).get("result");
   if (requested) await loadResult(requested);
   state.navigationReady = true;

@@ -55,8 +55,8 @@ _HINTS = {
                  "Access denied. Check service permissions and company access rules."),
     "HTTP_404": ("요청한 자료를 찾지 못했습니다. 입력 번호나 파일 버전을 확인하세요.",
                  "Resource not found. Check the identifier or file version."),
-    "HTTP_429": ("요청 횟수가 제한됐습니다. 잠시 기다린 뒤 상태를 확인하세요.",
-                 "Rate limited. Wait before checking status again."),
+    "HTTP_429": ("요청 횟수가 제한됐습니다. 로그의 재시도 가능 시각을 확인하세요.",
+                 "Rate limited. Check the log for the retry time."),
     "NO_ROUTE": ("연결 경로가 없습니다. 관리자에게 라우팅과 접근 정책을 확인해 달라고 하세요.",
                  "Network unreachable. Ask IT to check routing and access rules."),
     "REFUSED": ("연결이 거부됐습니다. 서비스 상태와 접속 경로를 확인하세요.",
@@ -161,6 +161,18 @@ def network_code(exc):
     if match:
         return _http(int(match[1]))
     return None
+
+
+SUPERVISOR_STALE_SECONDS = 60
+
+
+def queue_health(root):
+    try:
+        last = (root / "supervisor.heartbeat").stat().st_mtime
+    except OSError:
+        last = None
+    return {"healthy": last is not None and 0 <= time.time() - last < SUPERVISOR_STALE_SECONDS,
+            "last_tick": last, "stale_after_seconds": SUPERVISOR_STALE_SECONDS}
 
 
 def _iso(ts):
@@ -426,7 +438,7 @@ def _timing(job):
     return (int(wait) if safe(wait) else None), duration
 
 
-def summary(root, job, lang="ko", version="unknown"):
+def summary(root, job, lang="ko", version="unknown", *, supervisor=None):
     """Generate plain text. No raw job fields or log lines cross the boundary."""
     en = lang == "en"
     def tr(ko, english):
@@ -436,14 +448,24 @@ def summary(root, job, lang="ko", version="unknown"):
         return value if value in allowed else "-"
     state = field("state", ("queued","running","cancelling","complete","cancelled","failed","partial_failure","budget_exhausted","interrupted"))
     kind = field("kind", ("diagnostics","analysis","setup"))
-    phase = field("phase", ("waiting_for_gpu","gpu_wait_timeout","gpu_telemetry","gpu_policy","starting","launch_failed","queued","running","complete","failed","prediction","target","design","evaluation","report","cancelled","partial_failure","interrupted"))
+    phase = field("phase", ("environment_timeout","waiting_for_gpu","gpu_wait_timeout","gpu_telemetry","gpu_policy","starting","launch_failed","queued","running","complete","failed","prediction","target","design","evaluation","report","cancelled","partial_failure","interrupted"))
     wait, duration = _timing(job)
     reading = job.get("gpu_reading")
     reading = reading if isinstance(reading, dict) else {}
     reason = reading.get("reason")
     version = version if re.fullmatch(r"\d{1,3}\.\d{1,3}\.\d{1,3}(?:rc\d{1,4})?", version) else "?"
     lines = []
+    if supervisor is not None:
+        if supervisor.get("healthy") is False:
+            lines.append(tr("대기열 상태 갱신 지연 · 관리자 확인 필요", "Queue updates delayed. Contact the administrator.") + " · QUEUE_STALE")
+        lines.append(tr("마지막 대기열 처리", "Last queue update") + " " + _iso(supervisor.get("last_tick")))
+    if job.get("queue_stalled"):
+        lines.append(tr("대기 한도 도달 당시 대기열 갱신 지연", "Queue stalled at check deadline") +
+                     " · " + _iso(job.get("queue_last_tick")))
     if phase in ("waiting_for_gpu","gpu_wait_timeout","gpu_telemetry","gpu_policy"):
+        if job.get("queue_stalled") or (supervisor and not supervisor.get("healthy")):
+            lines.append(tr("마지막 관측 기록입니다. 현재 GPU 상태는 확인되지 않았습니다.",
+                            "Last observation only. Current GPU status is unknown."))
         key = reason if isinstance(reason,str) and reason in _GPU else None
         label = {"gpu_wait_timeout":tr("점검 시작 전 대기 한도 도달","Wait limit reached before check"),
                  "gpu_policy":tr("GPU 설정 확인 필요","GPU configuration issue"),
@@ -468,7 +490,10 @@ def summary(root, job, lang="ko", version="unknown"):
         if not events and state in ("failed","partial_failure","interrupted") and not job.get("history"):
             events = _events(str(job.get("error") or "")[:4096])
         diagnostics = job.get("diagnostics") or {}
-        if kind == "diagnostics" and isinstance(diagnostics, dict) and diagnostics.get("ok") is False:
+        if phase == "environment_timeout":
+            lines.append(tr("점검 시간 한도 10분을 넘겼습니다. 시작 후 점검이 끝나지 않았습니다.",
+                            "The check started but exceeded its 10-minute execution limit.") + " · ENVIRONMENT_TIMEOUT")
+        elif kind == "diagnostics" and isinstance(diagnostics, dict) and diagnostics.get("ok") is False:
             lines.append(tr("필수 점검 미통과 · 환경 확인 세부 항목을 여세요.", "Check failed. Open the environment check details."))
             labels = {"gpu":tr("GPU 인식","GPU detection"), "env_imports":tr("프로그램 불러오기","Imports"),
                       "weights":tr("모델 파일","Model files"), "jax_cuda":tr("GPU 실행 환경","GPU runtime"),
@@ -603,7 +628,8 @@ def _local_summary(directory):
         items = conn.execute("SELECT payload FROM jobs WHERE json_extract(payload,'$.researcher') IS NULL "
                              "ORDER BY updated DESC LIMIT 5").fetchall()
     version = _installed_version(workspace)
-    reports = [summary(workspace, json.loads(row[0]), version=version) for row in items]
+    health = queue_health(base)
+    reports = [summary(workspace, json.loads(row[0]), version=version, supervisor=health) for row in items]
     return "최근 작업 · 수정 시각순\n\n" + "\n\n".join(reports) if reports else "표시할 개인 작업이 없습니다."
 
 
