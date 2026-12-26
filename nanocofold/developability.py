@@ -10,6 +10,7 @@ import pandas as pd
 from .config import cfg_get, cfg_seed, resolve_path, developability_patterns
 from .utils import seq as seq_utils, shell
 from .utils.atomic import write_csv
+from .utils.score_table import run_score_table
 
 SCRIPTS_DIR = Path(__file__).resolve().parent / "scripts"
 ASSESSMENT_POLICY = "sequence_liability_screen_v2"
@@ -254,12 +255,10 @@ def run_esm_sequence_scores(
         "--output", str(output_csv),
         "--model", str(esm_cfg.get("model", "esm2_t33_650M_UR50D")),
     ]
-    shell.run_in_env(env, argv, log_path=out_dir / "esm_sequences.log", dry_run=dry_run)
-    if output_csv.exists():
-        return pd.read_csv(output_csv)
-    frame["esm_mean_logprob"] = float("nan")
-    frame["esm_delta"] = float("nan")
-    return frame
+    return run_score_table(
+        env, argv, output_csv, frame, "design_id", ("esm_mean_logprob", "esm_delta"),
+        log_path=out_dir / "esm_sequences.log", dry_run=dry_run,
+    )
 
 
 def triage(

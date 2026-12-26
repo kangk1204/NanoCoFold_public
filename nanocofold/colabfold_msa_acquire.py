@@ -198,6 +198,18 @@ def _delay(response, attempt, sleep):
     sleep(min(60.0, _retry_seconds(response, attempt)))
 
 
+def _record_poll_delay(state, response):
+    # Store a deadline with the accepted ticket. A relative delay otherwise
+    # starts over after a restart, or is truncated to the local sleep cap.
+    raw = next((v for k, v in response.headers.items() if k.lower() == "retry-after"), None)
+    state.pop("retry_after", None)
+    if raw is not None and state["status"] in ("PENDING", "RUNNING", "RATELIMIT", "UNKNOWN"):
+        delay = _retry_seconds(response, 0)
+        state["poll_after"] = min(32503679999, math.ceil(time.time() + delay))
+        return delay
+    return None
+
+
 def _retry_notice(until, status=429):
     when = datetime.fromtimestamp(until, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     return MSAAcquisitionError(f"MSA HTTP {status} · 재시도 가능 시각 / Retry after {when}")
@@ -461,6 +473,19 @@ def _acquire_monomers(cache_dir, queries, *, approved_sequences, authorization_k
                 raise _retry_notice(until, state["retry_status"])
             state.pop("retry_at")
             state.pop("retry_status")
+        poll_delay = None
+        if "poll_after" in state:
+            until = state["poll_after"]
+            if type(until) is not int or not 0 < until < 32503680000 or "ticket_id" not in state:
+                raise MSAAcquisitionError("Invalid MSA poll deadline")
+            if until > time.time():
+                raise _retry_notice(until, 200)
+            state.pop("poll_after")
+            poll_delay = 0
+        elif state.get("retry_after") is not None and "ticket_id" in state:
+            # Upgrade a relative wait recorded by a previous release once.
+            poll_delay = _record_poll_delay(state, Response(200, {"retry-after": state["retry_after"]}, b""))
+            _save(receipt_path, state)
         if "ticket_id" not in state:
             # Only a definitive HTTP rejection opens another window. Never
             # erase cumulative counts, ambiguous submissions or accepted IDs.
@@ -494,8 +519,8 @@ def _acquire_monomers(cache_dir, queries, *, approved_sequences, authorization_k
                     ticket = document.get("id")
                     if not isinstance(ticket, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", ticket):
                         raise UncertainSubmission("MSA POST returned no usable ticket; no automatic resubmission")
-                    state.update(ticket_id=ticket, status=document["status"],
-                                 retry_after=next((value for key, value in response.headers.items() if key.lower() == "retry-after"), None))
+                    state.update(ticket_id=ticket, status=document["status"])
+                    poll_delay = _record_poll_delay(state, response)
                     _save(receipt_path, state)
                     break
                 except Exception as exc:
@@ -559,13 +584,19 @@ def _acquire_monomers(cache_dir, queries, *, approved_sequences, authorization_k
                     break
                 if state["status"] in ("ERROR", "MAINTENANCE"):
                     raise MSAAcquisitionError("MMseqs2 ticket failed; no automatic resubmission")
-                _delay(Response(200, {"retry-after": state["retry_after"]} if state.get("retry_after") is not None else {}, b""), attempt, sleep)
+                if poll_delay is None:
+                    _delay(Response(200, {}, b""), attempt, sleep)
+                elif poll_delay > 60:
+                    raise _retry_notice(state["poll_after"], 200)
+                elif poll_delay:
+                    sleep(poll_delay)
+                state.pop("poll_after", None)
                 response = get("/ticket/" + ticket, "poll")
                 document = _document(response)
                 if "id" in document and document["id"] != ticket:
                     raise MSAAcquisitionError("MSA poll returned a different ticket")
                 state["status"] = document["status"]
-                state["retry_after"] = next((value for key, value in response.headers.items() if key.lower() == "retry-after"), None)
+                poll_delay = _record_poll_delay(state, response)
                 _save(receipt_path, state)
             if state["status"] != "COMPLETE":
                 raise MSAAcquisitionError("MSA polling budget exhausted; same ticket retained for resume")

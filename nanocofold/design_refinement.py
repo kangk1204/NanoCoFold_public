@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 
 import pandas as pd
+from .utils.candidate_tables import read_candidates
 
 from . import cascade, mature, provenance
 from .config import cfg_get, dump_resolved, resolve_path
@@ -109,7 +110,7 @@ def _source_pool(result, cfg, run_dir):
     frame = result.get("all_candidates")
     if not isinstance(frame, pd.DataFrame):
         path = Path(run_dir) / "02_design/all_generated_candidates.csv"
-        frame = pd.read_csv(path, dtype={"design_id": str}) if path.is_file() else result["candidates"]
+        frame = read_candidates(path) if path.is_file() else result["candidates"]
     frame = frame.copy()
     if "design_id" not in frame or "sequence" not in frame:
         raise ValueError("초기 설계 결과에 design_id/sequence가 없습니다.")
@@ -307,7 +308,7 @@ def build_library(cfg, run_dir, result):
         for name in ("parents.csv", "parent_audit.csv", "library.csv"):
             if not (phase / name).is_file() or provenance.file_digest(phase / name) != manifest.get("outputs", {}).get(name):
                 raise ValueError(f"refinement 저장 결과의 해시가 손상되었습니다: {name}")
-        library = pd.read_csv(phase / "library.csv", dtype={"design_id": str, "parent_id": str})
+        library = read_candidates(phase / "library.csv")
         return library, {**manifest["summary"], "resumed": True}
     provenance.archive_existing([phase / name for name in ("parents.csv", "parent_audit.csv", "library.csv", "failure.json")], phase)
     try:

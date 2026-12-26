@@ -30,9 +30,13 @@ class PredictionFiles:
     sample_selection: str = "explicit_structure_file"
 
 
+def _sample_number(path):
+    match = re.search(r"(?:^pred\.model_idx_|_model_)(\d+)$", path.stem)
+    return int(match.group(1)) if match else None
+
+
 def model_order(path):
-    match = re.search(r"(?:model_idx_|_model_)(\d+)$", path.stem)
-    return (int(match.group(1)) if match else 0, path.name)
+    return (_sample_number(path) or 0, path.name)
 
 
 def sample_selection_label(source):
@@ -68,6 +72,22 @@ def prepare_scoring_context(pred: PredictionFiles, *, structure=None) -> Scoring
     return ScoringContext(pred, structure, labels, index_map, pae, load_confidence(pred), *maps)
 
 
+def prediction_structures(directory: Path) -> list[Path]:
+    """Keep one unambiguous file per engine sample, independent of directory order."""
+    files = sorted(directory.glob("*.cif"), key=model_order) or sorted(directory.glob("*.pdb"), key=model_order)
+    numbered = {}
+    for path in files:
+        number = _sample_number(path)
+        if number is None:
+            continue
+        if number in numbered:
+            raise ValueError(f"모델 {number}에 해당하는 구조 파일이 여러 개입니다. 예측 폴더를 확인하세요.")
+        numbered[number] = path
+    if numbered:
+        return list(numbered.values())
+    return files
+
+
 def find_prediction_files(path: str | Path, name: str | None = None, *, model_index: int | None = None) -> PredictionFiles:
     """Chai-1 / Boltz-2 / 일반 cif 출력에서 구조·점수 파일을 찾는다."""
     path = Path(path)
@@ -76,8 +96,7 @@ def find_prediction_files(path: str | Path, name: str | None = None, *, model_in
             raise ValueError("모델 번호는 0 이상의 정수여야 합니다.")
         model_index = int(model_index)
     if path.is_file() and path.suffix.lower() in {".cif", ".pdb"}:
-        match = re.search(r"(?:pred\.model_idx_|_model_)(\d+)$", path.stem)
-        sample_index = int(match.group(1)) if match else None
+        sample_index = _sample_number(path)
         if model_index is not None and sample_index != model_index:
             raise ValueError("요청한 모델 번호와 구조 파일의 모델 번호가 일치하지 않거나 확인할 수 없습니다. "
                              "해당 모델 파일을 지정하거나 모델 번호 설정을 제거하세요.")
@@ -86,14 +105,12 @@ def find_prediction_files(path: str | Path, name: str | None = None, *, model_in
     if not path.is_dir():
         raise FileNotFoundError(path)
 
-    cif_candidates = sorted(path.glob("pred.model_idx_*.cif"), key=model_order) or sorted(path.glob("*_model_*.cif"), key=model_order) or sorted(path.glob("*.cif"), key=model_order)
-    if not cif_candidates:
-        cif_candidates = sorted(path.glob("*.pdb"), key=model_order)
+    cif_candidates = prediction_structures(path)
     if not cif_candidates:
         raise FileNotFoundError(f"cif/pdb 파일을 찾을 수 없습니다: {path}")
     retained_sample_count = len(cif_candidates)
     if model_index is not None:
-        cif_candidates = [p for p in cif_candidates if p.stem.endswith(f"_model_{model_index}") or p.stem == f"pred.model_idx_{model_index}"]
+        cif_candidates = [p for p in cif_candidates if _sample_number(p) == model_index]
         if not cif_candidates:
             raise FileNotFoundError(f"model {model_index} 출력이 없습니다: {path}")
     cif = cif_candidates[0]

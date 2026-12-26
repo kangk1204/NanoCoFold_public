@@ -16,6 +16,7 @@ from . import __version__
 from .console_progress import ConsoleProgress, activity, batch_detail, elapsed_text
 
 import pandas as pd
+from .utils.candidate_tables import read_candidates, check_keys
 import numpy as np
 
 from . import design_rfantibody, developability, handoff, mature, provenance, rank_select, report, screen, target_prep
@@ -631,6 +632,17 @@ def _persist_prediction_stages(state, cfg):
     records = attempt_manifests(state.run_dir)
     if records is None:
         return
+    # Bind the source rows independently of the engine manifest. A changed
+    # sequence can otherwise be published against the old prediction ID.
+    sources = {"02_screen/predictions.csv": "02_screen/candidates.csv",
+               "02b_mature_complex/predictions.csv": "02_mature/prefiltered_candidates.csv",
+               "02b_tier2/predictions.csv": "02_design/design_candidates.csv"}
+    for entry in list(records):
+        source = sources.get(entry["path"])
+        if source:
+            path = state.run_dir / source
+            if path.is_file() and not path.is_symlink():
+                records.append({"path": source, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
     state.data["prediction_stages"] = {
         "schema_version": 1, "mode": cfg_get(cfg, "run.mode"),
         "cascade": bool(cfg_get(cfg, "screen.cascade.enabled", False)),
@@ -1344,14 +1356,18 @@ def _finalize(
     final_dir = run_dir / "05_final"
     final_dir.mkdir(parents=True, exist_ok=True)
 
+    check_keys(candidates, id_column)
     previous = state.get_phase("final")
     previous_publication = {key: value for key, value in previous.items() if key != "previous_publication"}
     state.set_phase("final", {**previous, "previous_publication": previous_publication,
         "tables_committed": False, "exports_status": "not_started", "report_status": "blocked",
         "delivery_status": "blocked", "report": None, "synthesis": None, "handoff_gate": None})
     metrics = _score_candidates(cfg, candidates, target, id_column)
+    check_keys(metrics, id_column)
+    if set(metrics[id_column]) != set(candidates[id_column]):
+        raise ValueError("후보 목록과 점수 표의 ID가 일치하지 않습니다.")
     state.add_warnings(scorer.iptm_missing_warnings(metrics.to_dict("records")))
-    merged = candidates.merge(metrics, on=id_column, how="left", suffixes=("", "_score"))
+    merged = candidates.merge(metrics, on=id_column, how="left", suffixes=("", "_score"), validate="one_to_one")
     merged = merged.loc[:, ~merged.columns.duplicated()]
     if "error_score" in merged.columns:
         # A source-stage error must not conceal a final scoring failure.
@@ -1376,10 +1392,14 @@ def _finalize(
             state.add_warnings([f"스코어링 실패 {len(errors)}종 (예: {errors[:3]})"])
 
     esm_frame = _run_sequence_scores(cfg, run_dir, merged, state, sequence_column)
+    check_keys(esm_frame, id_column)
+    if set(esm_frame[id_column]) != set(merged[id_column]):
+        raise ValueError("후보 목록과 서열 점수 표의 ID가 일치하지 않습니다.")
+    # Empty scorer output may infer a float key. Normalize only after
+    # validation so missing IDs can never turn into the literal string "nan".
     merged[id_column] = merged[id_column].astype(str)
-    if id_column in esm_frame.columns:
-        esm_frame[id_column] = esm_frame[id_column].astype(str)
-    merged = merged.merge(esm_frame, on=id_column, how="left")
+    esm_frame = esm_frame.astype({id_column: str})
+    merged = merged.merge(esm_frame, on=id_column, how="left", validate="one_to_one")
     merged = merged.loc[:, ~merged.columns.duplicated()]
     if "esm_llr" in merged.columns and merged["esm_llr"].notna().any():
         merged["esm_score"] = pd.to_numeric(merged["esm_llr"], errors="coerce").replace([np.inf, -np.inf], np.nan)
@@ -2124,7 +2144,7 @@ def cmd_score(args) -> int:
         return 0
     comparison_table = run_dir / "02_comparison/comparison_candidates.csv"
     if cfg_get(cfg, "screen.comparison.enabled", False) and comparison_table.exists():
-        candidates = pd.read_csv(comparison_table, dtype={"design_id": str, "source_sequence_id": str})
+        candidates = read_candidates(comparison_table)
         mature_state = state.get_phase("mature")
         cdr_ranges = {k: tuple(v) for k, v in mature_state.get("cdr_ranges", {}).items()} or None
         _finalize(cfg, run_dir, state, candidates, target, cdr_ranges)
@@ -2145,34 +2165,31 @@ def _load_candidates(cfg, run_dir: Path, state: RunState) -> pd.DataFrame | None
     if state.data.get("attempts"):
         state.data["attempts"][-1]["stages_used"] = predictions.attrs.get("stages_used", [])
         state.save()
-    design_state = state.get_phase("design") if cfg_get(cfg, "run.mode") == "design" else {}
-    if design_state and (run_dir / "02_design" / "design_candidates.csv").exists():
-        frame = pd.read_csv(run_dir / "02_design" / "design_candidates.csv", dtype={"design_id": str})
-        if not predictions.empty:
-            merged = frame.merge(
-                predictions[["design_id", "pred_dir", "engine", "target_chain", "binder_chain"]],
-                on="design_id", how="inner",
-            )
-            if not merged.empty:
-                return _resolve_prediction_paths(_normalize_prediction_columns(merged), run_dir)
-        return _resolve_prediction_paths(_normalize_prediction_columns(frame), run_dir)
-    candidate_paths = [run_dir / "02_mature" / "prefiltered_candidates.csv"] if cfg_get(cfg,"run.mode") == "mature" else [run_dir / "02_screen" / "candidates.csv"]
-    for path in candidate_paths:
-        if path.exists():
-            frame = pd.read_csv(path, dtype={"design_id": str, "variant_id": str})
-            id_column = "design_id" if "design_id" in frame.columns else "variant_id"
-            frame = frame.rename(columns={id_column: "design_id"})
-            if cfg_get(cfg, "run.mode") == "mature" and "source" not in frame.columns:
-                # cmd_mature adds this after saving the prefilter table. Restore
-                # the same generation provenance before merging prediction scores.
-                frame["source"] = cfg_get(cfg, "mature.library.strategy", "dms")
-            if not predictions.empty:
-                frame = frame.merge(
-                    predictions[["design_id", "pred_dir", "engine", "target_chain", "binder_chain"]],
-                    on="design_id", how="inner",
-                )
-            return _resolve_prediction_paths(_normalize_prediction_columns(frame), run_dir)
-    return None
+    mode = cfg_get(cfg, "run.mode")
+    table = {"design": "02_design/design_candidates.csv",
+             "mature": "02_mature/prefiltered_candidates.csv"}.get(mode, "02_screen/candidates.csv")
+    path = run_dir / table
+    if not path.exists():
+        return None
+    frame = read_candidates(path)
+    if "design_id" not in frame and "variant_id" in frame:
+        frame = frame.rename(columns={"variant_id": "design_id"})
+    check_keys(frame, "design_id")
+    if mode == "mature" and "source" not in frame:
+        frame["source"] = cfg_get(cfg, "mature.library.strategy", "dms")
+    if not predictions.empty:
+        check_keys(predictions, "design_id")
+        expected, observed = set(frame.design_id), set(predictions.design_id)
+        # Design can deliberately evaluate a subset during tier 2.
+        if mode == "mature" and not cfg_get(cfg, "rank.include_wt_control", False) and "WT" not in observed:
+            expected.discard("WT")
+        if observed - expected or (mode != "design" and expected != observed):
+            raise ValueError("저장된 후보와 예측 목록의 ID가 일치하지 않습니다.")
+        fields = _predictions_columns(predictions, "design_id")
+        frame = _preserve_input_predictor_engine(frame)
+        frame = frame.drop(columns=[c for c in fields if c != "design_id" and c in frame])
+        frame = frame.merge(fields, on="design_id", how="inner", validate="one_to_one")
+    return _resolve_prediction_paths(_normalize_prediction_columns(frame), run_dir)
 
 
 def _normalize_prediction_columns(frame: pd.DataFrame) -> pd.DataFrame:
@@ -2247,11 +2264,10 @@ def _load_prediction_manifests(run_dir: Path, cfg: dict | None = None) -> pd.Dat
             if manifest not in allowed:
                 continue
         try:
-            frame = pd.read_csv(manifest, dtype={"design_id": str})
+            frame = read_candidates(manifest)
         except (OSError, ValueError, pd.errors.ParserError) as exc:
-            import warnings
-            warnings.warn(f"예측 목록을 읽지 못했습니다: {manifest}: {exc}", RuntimeWarning)
-            continue
+            raise ValueError(f"예측 목록을 읽지 못했습니다: {manifest}") from exc
+        check_keys(frame, "design_id")
         if "pred_dir" in frame.columns:
             frame = frame[frame["pred_dir"].notna()]
             frames.append(frame)
@@ -2261,7 +2277,9 @@ def _load_prediction_manifests(run_dir: Path, cfg: dict | None = None) -> pd.Dat
     combined = pd.concat(frames, ignore_index=True)
     priority = {"boltz2": 0, "chai1": 1, "rfantibody": 2, "mock": 3}
     combined["_priority"] = combined.get("engine", pd.Series(index=combined.index)).map(priority).fillna(9)
-    combined = combined.sort_values("_priority").drop_duplicates(subset=["design_id"], keep="first")
+    best = combined.groupby("design_id")["_priority"].transform("min")
+    combined = combined.loc[combined["_priority"].eq(best)].copy()
+    check_keys(combined, "design_id")
     combined = combined.drop(columns=["_priority"])
     result = _resolve_prediction_paths(combined, run_dir)
     result.attrs["stages_used"] = stages_used
@@ -2350,9 +2368,8 @@ def cmd_report(args) -> int:
     scored_path = run_dir / "03_score" / "scored_candidates.csv"
     if not selected_path.exists() and not scored_path.exists():
         raise RuntimeError("리포트에 사용할 스코어 결과가 없습니다. 먼저 score/run 을 수행하세요.")
-    identifiers = {"design_id": str, "variant_id": str, "source_sequence_id": str, "case_id": str}
-    selected = pd.read_csv(selected_path, dtype=identifiers) if selected_path.exists() else pd.DataFrame()
-    scored = pd.read_csv(scored_path, dtype=identifiers) if scored_path.exists() else pd.DataFrame()
+    selected = read_candidates(selected_path) if selected_path.exists() else pd.DataFrame()
+    scored = read_candidates(scored_path) if scored_path.exists() else pd.DataFrame()
     final = state.get_phase("final")
     from .publication import tables_available
     if ("tables_committed" in final or "table_sha256" in final) and not tables_available(run_dir, final):

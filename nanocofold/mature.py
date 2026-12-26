@@ -11,6 +11,8 @@ import pandas as pd
 from .config import cfg_get, cfg_seed, resolve_path
 from .utils import seq as seq_utils, shell
 from .utils.atomic import write_csv
+from .utils.score_table import run_score_table
+from .utils.candidate_tables import read_candidates
 
 AMINO_ACIDS = list("ACDEFGHIKLMNPQRSTVWY")
 SCRIPTS_DIR = Path(__file__).resolve().parent / "scripts"
@@ -637,21 +639,14 @@ def run_prefilter(
             "--model", str(esm_cfg.get("model", "esm2_t33_650M_UR50D")),
         ]
         from .diagnostics import _engine_extra_env
-        shell.run_in_env(env, argv, extra_env=_engine_extra_env(cfg, "esm"),
-                         log_path=phase_dir / "esm2.log", dry_run=dry_run)
-        if output_csv.exists():
-            scored = pd.read_csv(output_csv)
-            frame = frame.drop(columns=[c for c in ("esm_llr",) if c in frame.columns]).merge(
-                scored[["variant_id", "esm_llr"]], on="variant_id", how="left"
-            )
-        else:
-            raise shell.ToolError(
-                f"ESM 스코어링 출력이 없습니다: {output_csv}. "
-                "후보가 조용히 사라지는 것을 막기 위해 중단합니다. envs/setup_esm.sh 설치와 "
-                "mature.esm.env 경로를 확인하세요."
-            )
-        if frame["esm_llr"].isna().all():
-            raise shell.ToolError("ESM ΔLLR 이 전부 NaN 입니다. esm_llr.py 로그를 확인하세요.")
+        scored = run_score_table(
+            env, argv, output_csv, frame[["variant_id", "position", "wt_aa", "mut_aa"]],
+            "variant_id", ("esm_llr",), extra_env=_engine_extra_env(cfg, "esm"),
+            log_path=phase_dir / "esm2.log", dry_run=dry_run,
+        )
+        frame = frame.drop(columns=["esm_llr"], errors="ignore").merge(
+            scored[["variant_id", "esm_llr"]], on="variant_id", how="left", validate="one_to_one"
+        )
         frame["antifold"] = _run_antifold(cfg, frame, wt_sequence, phase_dir, info["warnings"], dry_run)
     else:
         raise ValueError(f"지원하지 않는 prefilter mode: {mode}")
@@ -883,7 +878,7 @@ def _parse_antifold_output(
     if len(csv_candidates) != 1:
         warnings.append("AntiFold 출력 CSV가 여러 개라 현재 결과를 확정할 수 없습니다. 별도 출력 폴더로 다시 실행하세요.")
         return None
-    frame = pd.read_csv(csv_candidates[0])
+    frame = read_candidates(csv_candidates[0], "pdb_posins", "pdb_chain")
     aa_columns = [aa for aa in AMINO_ACIDS if aa in frame.columns]
     if not aa_columns or "pdb_posins" not in frame.columns:
         warnings.append("AntiFold CSV 스키마가 예상과 다릅니다 (pdb_posins/AA 컬럼 필요).")
@@ -903,7 +898,21 @@ def _parse_antifold_output(
             unmatched += 1
             continue
         for aa in aa_columns:
-            logprobs[(int(seq_position), aa)] = float(row[aa])
+            key = (int(seq_position), aa)
+            if key in logprobs:
+                warnings.append("AntiFold: 같은 위치의 점수가 두 번 이상 기록되었습니다.")
+                return None
+            try:
+                value = float(row[aa])
+            except (TypeError, ValueError):
+                value = float("nan")
+            if not np.isfinite(value) or isinstance(row[aa], (bool, np.bool_)):
+                warnings.append("AntiFold: 위치별 점수에 유효하지 않은 값이 있습니다.")
+                return None
+            logprobs[key] = value
+    if not logprobs:
+        warnings.append("AntiFold: 선택한 체인과 위치에 일치하는 점수가 없습니다.")
+        return None
     if unmatched:
         warnings.append(f"AntiFold: {unmatched}개 row가 구조/체인 매핑에 실패해 제외되었습니다(행 순서 대체 금지).")
     return logprobs

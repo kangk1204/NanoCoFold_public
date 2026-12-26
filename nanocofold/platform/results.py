@@ -839,7 +839,7 @@ class ResultReader:
                 try:
                     directory = self.artifact_path(row.get("pred_dir"))
                     if directory.is_dir():
-                        structures = sorted(directory.glob("pred.model_idx_*.cif"), key=score_complex.model_order) or sorted(directory.glob("*_model_*.cif"), key=score_complex.model_order) or sorted(directory.glob("*.cif"), key=score_complex.model_order) or sorted(directory.glob("*.pdb"), key=score_complex.model_order)
+                        structures = score_complex.prediction_structures(directory)
                     elif directory.is_file():
                         structures = [directory]
                 except (ValueError, OSError) as exc:

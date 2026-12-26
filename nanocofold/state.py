@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import fcntl
 import os
@@ -97,21 +98,37 @@ class RunState:
         """부분 기록으로 run_state.json 이 깨져 단계 기록이 통째로 사라지지 않도록 원자적으로 저장한다."""
         write_json(self.path, to_native(self.data), root=self.run_dir)
 
+    def _save_staged(self, data: dict) -> None:
+        # Use the regular checkpoint writer without exposing uncommitted fields
+        # to the caller (which may save again while recording the error).
+        staged = copy.copy(self)
+        staged.data = data
+        staged.save()
+
     def set_phase(self, name: str, payload: dict) -> None:
-        self.data["phases"][name] = to_native(payload)
+        # Do not publish failed in-memory changes on a later error-path save.
+        phases = {**self.data["phases"], name: to_native(payload)}
+        proposal = {**self.data, "phases": phases}
         execution = self.data.get("execution", {})
-        if execution.get("state") == "running" and "completed_phases" in execution:
-            completed = execution["completed_phases"]
-            if name not in completed: completed.append(name)
+        completing = execution.get("state") == "running" and "completed_phases" in execution
+        if completing:
+            completed = list(execution["completed_phases"])
+            if name not in completed:
+                completed.append(name)
+            proposal["execution"] = {**execution, "completed_phases": completed}
+            proposal["current_phase"] = None
+        self._save_staged(proposal)
+        self.data["phases"] = phases
+        if completing:
+            execution["completed_phases"][:] = completed
             self.data["current_phase"] = None
-        self.save()
 
     def begin_phase(self, name: str) -> None:
+        self._save_staged({**self.data, "current_phase": name})
         self.data["current_phase"] = name
-        self.save()
 
     def get_phase(self, name: str) -> dict:
-        return self.data["phases"].get(name, {})
+        return copy.deepcopy(self.data["phases"].get(name, {}))
 
     def has_phase(self, name: str) -> bool:
         return name in self.data["phases"]
@@ -120,10 +137,12 @@ class RunState:
         """문자열 또는 문자열 목록을 경고에 추가한다 (문자열은 문자 단위로 쪼개지 않는다)."""
         if isinstance(messages, str):
             messages = [messages]
+        warnings = list(self.data["warnings"])
         for message in messages or []:
-            if message and message not in self.data["warnings"]:
-                self.data["warnings"].append(message)
-        self.save()
+            if message and message not in warnings:
+                warnings.append(message)
+        self._save_staged({**self.data, "warnings": warnings})
+        self.data["warnings"] = warnings
 
     @property
     def warnings(self) -> list[str]:

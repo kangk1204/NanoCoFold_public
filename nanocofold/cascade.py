@@ -16,6 +16,7 @@ import subprocess
 from pathlib import Path
 
 import pandas as pd
+from .utils.candidate_tables import read_candidates
 
 from .utils.mock_exports import marked_frame
 from .utils.atomic import check_output, write_csv, write_json
@@ -203,7 +204,7 @@ def prepare_msa(cfg, run_dir, state, target, candidates, cdr_ranges=None, id_col
     mode = cfg_get(cfg, "run.mode")
     if mode == "design" and cfg_get(cfg, "design.refinement.enabled", False):
         from .design_refinement import public_msa_templates, public_msa_template_sequences
-        parents = pd.read_csv(Path(run_dir) / "02_design/refinement/parents.csv", dtype={"design_id": str})
+        parents = read_candidates(Path(run_dir) / "02_design/refinement/parents.csv")
         candidate_id_aliases(parents["design_id"])
         public_queries = [source["sequence"] for source in public_msa_template_sequences(cfg).values()]
     elif mode == "mature":
@@ -406,7 +407,7 @@ def _read_manifest(run_dir: Path, stage: Path, id_column: str) -> pd.DataFrame:
     path = stage / "predictions.csv"
     if not path.exists():
         return pd.DataFrame(columns=[id_column, *PREDICTION_FIELDS])
-    frame = pd.read_csv(path, dtype={id_column: str})
+    frame = read_candidates(path, id_column)
     if id_column not in frame or frame[id_column].duplicated().any():
         raise ValueError(f"cascade prediction manifest ID 손상: {path}")
     frame[id_column] = frame[id_column].astype(str)
@@ -518,15 +519,15 @@ def _publish(cfg, run_dir, state, target, candidates, first, selection, boltz_pr
             if exc.code != 3:
                 raise
             gate_exit = exc
-            finalized = {"scored": pd.read_csv(score_dir / "scored_candidates.csv", dtype={id_column: str}),
-                         "selected": pd.read_csv(final_dir / "selected_candidates.csv", dtype={id_column: str})}
+            finalized = {"scored": read_candidates(score_dir / "scored_candidates.csv", id_column),
+                         "selected": read_candidates(final_dir / "selected_candidates.csv", id_column)}
         except (Exception, KeyboardInterrupt) as exc:
             current = state.get_phase("final")
             if not current.get("tables_committed"):
                 raise
             gate_exit = exc
-            finalized = {"scored": pd.read_csv(score_dir / "scored_candidates.csv", dtype={id_column: str}),
-                         "selected": pd.read_csv(final_dir / "selected_candidates.csv", dtype={id_column: str})}
+            finalized = {"scored": read_candidates(score_dir / "scored_candidates.csv", id_column),
+                         "selected": read_candidates(final_dir / "selected_candidates.csv", id_column)}
         if finalized.get("gate_blocks"):
             gate_exit = SystemExit(3)
         ranked = finalized["scored"].copy()
@@ -755,8 +756,8 @@ def run(cfg, run_dir, state, target, candidates, cdr_ranges, *, predict, score, 
 def reanalyze(cfg, run_dir, state, target, cdr_ranges, *, score, finalize):
     """Rescore saved structures; preserve the original budget/selection decision."""
     score_dir = run_dir / "03_score"
-    candidates = pd.read_csv(score_dir / "cascade_candidates.csv", dtype={"design_id": str})
-    selection = pd.read_csv(score_dir / "cascade_selection.csv", dtype={"design_id": str})
+    candidates = read_candidates(score_dir / "cascade_candidates.csv")
+    selection = read_candidates(score_dir / "cascade_selection.csv")
     stage = run_dir / ("02b_mature_complex" if cfg_get(cfg, "run.mode") == "mature" else "02_screen")
     predictions = _read_manifest(run_dir, stage, "design_id")
     if (stage / "compact_manifest.json").is_file():
@@ -773,7 +774,7 @@ def reanalyze(cfg, run_dir, state, target, cdr_ranges, *, score, finalize):
         for name in ("compact_scores.csv", "predictions.csv"):
             if provenance.file_digest(stage / name) != receipt["files"][name]:
                 raise ValueError("compact 점수 원장 해시가 손상되었습니다.")
-        metrics = pd.read_csv(stage / "compact_scores.csv", dtype={"design_id": str})
+        metrics = read_candidates(stage / "compact_scores.csv")
         if "cif_path" in metrics:
             metrics["cif_path"] = metrics["cif_path"].map(lambda value: str(resolve_run_artifact(run_dir, value)) if isinstance(value, str) and value else value)
     else:

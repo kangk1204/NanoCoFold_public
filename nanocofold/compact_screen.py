@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 
 import pandas as pd
+from .utils.candidate_tables import read_candidates
 
 from . import colabfold, provenance
 from .config import cfg_get, resolve_path
@@ -325,7 +326,7 @@ def predict_and_score(cfg, stage, target, candidates, predict, score,
         except (ExecutionCancelled, ToolError, TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
             interrupted = exc
             path = _safe(stage, batch / "predictions.csv")
-            predictions = pd.read_csv(path, dtype={id_column: str}) if path.is_file() else pd.DataFrame(columns=[id_column])
+            predictions = read_candidates(path, id_column) if path.is_file() else pd.DataFrame(columns=[id_column])
             if "pred_dir" in predictions:
                 predictions["pred_dir"] = predictions["pred_dir"].map(
                     lambda value: str(batch.parent / value) if isinstance(value, str) and not Path(value).is_absolute() else value)

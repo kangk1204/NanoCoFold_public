@@ -25,7 +25,8 @@ if not __package__ and "nanocofold" not in sys.modules:
     specification.loader.exec_module(package)
 from nanocofold.utils.atomic import write_csv
 
-import pandas as pd
+from nanocofold.utils.candidate_tables import read_candidates
+import numpy as np
 import torch
 import esm
 
@@ -58,15 +59,23 @@ def _mean_pll(log_probs, alphabet, sequence: str) -> float:
 def run_variants(args, model, alphabet, device) -> int:
     wt_sequence = args.wt_sequence.strip().upper()
     log_probs = _log_probs(model, alphabet, wt_sequence, device)
-    frame = pd.read_csv(args.variants)
+    frame = read_candidates(args.variants)
     values: list[float] = []
     for _, row in frame.iterrows():
-        position = int(row["position"])
+        raw = row["position"]
+        # The WT sentinel is a control, never a Python negative index.
+        if row["variant_id"] == "WT" and raw == -1 and row["wt_aa"] == row["mut_aa"] == "-":
+            values.append(0.0)
+            continue
+        if isinstance(raw, (bool, np.bool_)) or not 1 <= float(raw) <= len(wt_sequence) or not float(raw).is_integer():
+            raise ValueError("Invalid variant position")
+        position = int(raw)
         wt_aa = str(row["wt_aa"]).upper()
         mut_aa = str(row["mut_aa"]).upper()
         if position >= log_probs.shape[0] or wt_aa not in alphabet.tok_to_idx or mut_aa not in alphabet.tok_to_idx:
-            values.append(float("nan"))
-            continue
+            raise ValueError("Unknown token or missing position")
+        if wt_aa != wt_sequence[position - 1]:
+            raise ValueError("Variant reference does not match input")
         values.append(float(log_probs[position, alphabet.tok_to_idx[mut_aa]] - log_probs[position, alphabet.tok_to_idx[wt_aa]]))
     frame["esm_llr"] = values
     write_csv(args.output, frame)
@@ -75,7 +84,7 @@ def run_variants(args, model, alphabet, device) -> int:
 
 
 def run_sequences(args, model, alphabet, device) -> int:
-    frame = pd.read_csv(args.sequences)
+    frame = read_candidates(args.sequences)
     reference_pll = None
     if args.reference_sequence:
         reference_log_probs = _log_probs(model, alphabet, args.reference_sequence.strip().upper(), device)
