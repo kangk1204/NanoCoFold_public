@@ -90,12 +90,26 @@ def cluster_cdr3(frame: pd.DataFrame, identity: float = 0.85, sequence_column: s
     return pd.Series([cached[s] for s in sequences], index=frame.index, name="cluster_id")
 
 
+def _numeric_metric(series: pd.Series) -> pd.Series:
+    """Do not let bool, including mixed object columns, become a numeric 1 or 0."""
+    if pd.api.types.is_bool_dtype(series.dtype):
+        return pd.Series(np.nan, index=series.index)
+    if not pd.api.types.is_numeric_dtype(series.dtype):
+        series = series.mask(series.map(lambda v: isinstance(v, (bool, np.bool_))).astype(bool))
+    return pd.to_numeric(series, errors="coerce")
+
+
 def _zscore(series: pd.Series, higher_is_better: bool = True) -> pd.Series:
-    values = pd.to_numeric(series, errors="coerce").replace([np.inf, -np.inf], np.nan)
+    values = _numeric_metric(series).replace([np.inf, -np.inf], np.nan)
     if values.notna().sum() < 2:
         return pd.Series(0.0, index=series.index)
     # Positive rescaling preserves z-scores while preventing finite unit
     # magnitudes from overflowing the mean/variance or underflowing variance.
+    # With a large common offset a rounded mean can land on one
+    # endpoint. Shift close, same-sign data before scaling (no overflow).
+    low, high = float(values.min()), float(values.max())
+    if (0 < low and low >= high / 2) or (high < 0 and high <= low / 2):
+        values = values.astype(float) - low
     scale = values.abs().max()
     if scale > 0:
         values = values / scale
@@ -269,7 +283,7 @@ def _cohort_policy(frame: pd.DataFrame, cfg: dict, engine: str | None) -> dict:
         if metric not in frame:
             reasons[metric] = "metric_column_absent"
         else:
-            values = pd.to_numeric(frame.loc[~failed, metric], errors="coerce")
+            values = _numeric_metric(frame.loc[~failed, metric])
             reasons[metric] = ("no_valid_requested_site_mapping" if metric == "hotspot_contact_frac" and np.isfinite(values).any()
                                else "no_finite_measurement_in_successful_prediction_cohort")
     # Ratios are computed after the same max-weight scaling used by the score.
@@ -278,7 +292,7 @@ def _cohort_policy(frame: pd.DataFrame, cfg: dict, engine: str | None) -> dict:
     normalized_weights = {key: (float(value) / scale / denominator if denominator else 0.) for key, value in applied.items()}
     metric_counts = {}
     for metric, weight in (cfg_get(cfg, "rank.weights", {}) or {}).items():
-        values = pd.to_numeric(frame[metric], errors="coerce") if metric in frame else pd.Series(np.nan, index=frame.index)
+        values = _numeric_metric(frame[metric]) if metric in frame else pd.Series(np.nan, index=frame.index)
         if metric == "hotspot_contact_frac":
             values = values.mask(_hotspot_mapping_unavailable_rows(frame, cfg))
         observations = values.loc[normalized & np.isfinite(values)]
@@ -347,7 +361,7 @@ def ranking_warnings(frame: pd.DataFrame, cfg: dict) -> list[str]:
     if weighted_held.any():
         applied, _ = _available_weights(frame, cfg)
         missing = [metric for metric, weight in applied.items() if weight and
-                   (~np.isfinite(pd.to_numeric(frame.loc[weighted_held, metric], errors="coerce"))).any()]
+                   (~np.isfinite(_numeric_metric(frame.loc[weighted_held, metric]))).any()]
         message += (f"이 중 {int(weighted_held.sum())}개는 다른 성공 후보에서 평가된 가중 지표 "
                     f"({', '.join(missing)}) 값이 없어 중앙값으로 보충하지 않고 보류합니다. ")
     elif not cdr_held.any() and not interface_held.any() and not hotspot_held.any():
@@ -402,7 +416,7 @@ def _available_weights(frame: pd.DataFrame, cfg: dict) -> tuple[dict, dict]:
     measured = frame.loc[~_failed_prediction_rows(frame)]
     applied, ignored = {}, {}
     for metric, weight in (cfg_get(cfg, "rank.weights", {}) or {}).items():
-        values = pd.to_numeric(measured[metric], errors="coerce") if metric in measured else None
+        values = _numeric_metric(measured[metric]) if metric in measured else None
         if metric == "hotspot_contact_frac" and values is not None:
             # An incomplete mapping is not evidence that a usable site metric
             # exists elsewhere in the successful cohort.
@@ -422,7 +436,7 @@ def _weighted_unavailable_rows(frame: pd.DataFrame, cfg: dict, *, pre_ranked=Fal
     held = _hotspot_mapping_unavailable_rows(frame, cfg)
     for metric, weight in applied.items():
         if weight:
-            values = pd.to_numeric(frame[metric], errors="coerce")
+            values = _numeric_metric(frame[metric])
             held |= ~np.isfinite(values).fillna(False)
     return held
 
@@ -442,24 +456,27 @@ def _interface_unavailable_rows(frame: pd.DataFrame, cfg: dict) -> pd.Series:
     """Keep measured no-contact predictions, but never median-impute an interface."""
     held = pd.Series(False, index=frame.index)
     if "n_contacts" in frame:
-        contacts = pd.to_numeric(frame["n_contacts"], errors="coerce")
+        contacts = _numeric_metric(frame["n_contacts"])
         held |= contacts.eq(0).fillna(False) & ~frame["n_contacts"].map(lambda v: isinstance(v, (bool, np.bool_)))
     if "interface_assessment_status" in frame:
         held |= frame["interface_assessment_status"].eq("no_contacts").fillna(False)
     for metric, weight in _available_weights(frame, cfg)[0].items():
         if weight and metric in _INTERFACE_RANK_METRICS and metric in frame:
-            values = pd.to_numeric(frame[metric], errors="coerce")
+            values = _numeric_metric(frame[metric])
             held |= ~np.isfinite(values).fillna(False)
     return held
 
 
 def _failed_prediction_rows(frame: pd.DataFrame) -> pd.Series:
     failed = pd.Series(False, index=frame.index)
-    if "error" in frame:
-        failed |= frame["error"].notna() & frame["error"].astype(str).str.strip().ne("")
+    for column in ("error", "prediction_error"):
+        if column in frame:
+            failed |= frame[column].notna() & frame[column].astype(str).str.strip().ne("")
+    if "final_evaluated" in frame:
+        failed |= ~frame["final_evaluated"].map(lambda v: isinstance(v, (bool, np.bool_)) and bool(v)).astype(bool)
     for column in ("prediction_status", "status"):
         if column in frame:
-            failed |= frame[column].astype(str).str.lower().isin({"failed", "error", "interrupted", "cancelled", "canceled"})
+            failed |= frame[column].astype(str).str.strip().str.lower().isin({"failed", "error", "interrupted", "cancelled", "canceled"})
     return failed
 
 
@@ -487,7 +504,7 @@ def select_final(
     fallback = bool(cfg_get(cfg, "rank.fallback_to_ineligible", False)) if allow_fallback is None else allow_fallback
     available = (~_failed_prediction_rows(ranked) & ~_interface_unavailable_rows(ranked, cfg)
                  & ~_weighted_unavailable_rows(ranked, cfg, pre_ranked=pre_ranked)
-                 & ranked["composite_score"].notna())
+                 & np.isfinite(_numeric_metric(ranked["composite_score"])).fillna(False))
     from .developability import selection_held
     if not ranked.empty:
         available &= ~ranked.apply(selection_held, axis=1)

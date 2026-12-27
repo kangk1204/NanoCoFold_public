@@ -15,6 +15,7 @@ from pathlib import Path
 
 import yaml
 
+from ..result_schema import check_model_ledger, recorded_failure, selection_matches
 from ..config import ASSET_ROOT, resolve_run_artifact
 from ..binding_site_assessment import hotspot_filter_fraction
 from ..utils.mock_exports import MOCK_MARKER, MOCK_NOTICE, mock_records
@@ -92,7 +93,7 @@ def _geometry_metadata(row):
 def _cell(value, key):
     # Identifiers are opaque strings. A valid FASTA ID such as "false" or
     # "nan" must not become a boolean, missing value or fallback row ID.
-    if key.endswith("_id") or key in {"label", "sequence", "target_chain", "binder_chain"}:
+    if key.endswith(("_id", "_error")) or key in {"error", "label", "sequence", "target_chain", "binder_chain"}:
         return value if value is not None and value != "" else None
     if value is None or value.strip().lower() in {"", "nan", "null", "none", "inf", "-inf"}:
         return None
@@ -180,8 +181,7 @@ def _hotspot_minimum(value):
 def _assessed(row):
     """Count recorded successful model evaluations, never a contradictory failure."""
     return (row.get("model_record", True) is True and row.get("evaluated") is True
-            and not row.get("error") and not row.get("prediction_error")
-            and row.get("prediction_status") != "failed")
+            and not recorded_failure(row))
 
 
 def _pack_offline_pae(structure, arrays):
@@ -214,6 +214,7 @@ class ResultReader:
         if not self.root.is_dir():
             raise FileNotFoundError("결과 디렉터리가 없습니다.")
         self.issues: list[str] = PublicIssues()
+        self.identity_issues = PublicIssues()
         self.config = self._yaml("run_config.yaml")
         self.state = self._json("run_state.json")
         self.platform_status = self._json("platform_status.json")
@@ -288,14 +289,29 @@ class ResultReader:
     def _path(self, relative):
         return contained(self.root, relative)
 
-    def _json(self, relative):
+    def _json(self, relative, *, structure_for=None):
         path = self._path(relative)
         if not path.exists():
             return {}
         try:
-            data = json.loads(path.read_text())
+            raw = path.read_bytes()
+            if structure_for is not None and "artifacts" in structure_for:
+                receipts = structure_for["artifacts"]
+                # Old ledgers can carry a raw-file hash alone. Verify the
+                # display file independently when its own receipt exists.
+                if not isinstance(receipts, dict) or (
+                        ("observation_sha256" in structure_for or relative in receipts)
+                        and receipts.get(relative) != hashlib.sha256(raw).hexdigest()):
+                    raise ValueError("저장된 구조의 해시가 일치하지 않습니다.")
+            data = json.loads(raw)
             if not isinstance(data, dict):
                 raise ValueError("JSON object expected")
+            if relative == "complex_results.json":
+                try:
+                    check_model_ledger(data)
+                except ValueError as exc:
+                    self._identity_issue(f"{relative}: {exc}")
+                    return {}
             if relative == "run_state.json" and (not isinstance(data.get("phases", {}), dict) or not isinstance(data.get("warnings", []), list)
                                                     or not isinstance(data.get("execution", {}), dict)):
                 raise ValueError("상태 필드 형식 오류")
@@ -352,9 +368,19 @@ class ResultReader:
             self.issues.append(f"{relative}: 읽을 수 없는 CSV ({exc})")
             return []
 
-    @staticmethod
-    def _identifier(row, index):
-        return str(row.get("candidate_id") or row.get("design_id") or row.get("variant_id") or row.get("label") or f"row-{index + 1}")
+    def _identity_issue(self, message):
+        if message not in self.identity_issues:
+            self.identity_issues.append(message)
+            self.issues.append(message)
+
+    def _join_key(self, row, source, index):
+        # A display fallback like "row-1" may itself be a real sample ID.
+        key = next((row[k] for k in ("candidate_id", "design_id", "variant_id", "label")
+                    if row.get(k) is not None), None)
+        if not isinstance(key, str) or not key or key != key.strip() or "\x00" in key:
+            self._identity_issue(f"{source}: {index + 1}번째 후보의 ID가 누락되거나 잘못되었습니다.")
+            return None
+        return key
 
     def all_rows(self):
         from ..result_schema import model_observation_record
@@ -415,13 +441,21 @@ class ResultReader:
         if not sources and not self._path(TABLES[0]).exists():
             self.issues.append("후보 CSV를 찾지 못했습니다. 분석이 완료됐는지 확인하세요.")
         for relative in sources + [TABLES[0]]:
+            seen = set()
             for index, row in enumerate(self._csv(relative)):
-                identifier = self._identifier(row, index)
+                identifier = self._join_key(row, relative, index)
+                if identifier is None:
+                    continue
                 if identifier not in records:
                     records[identifier] = {}
                     order.append(identifier)
-                elif relative == TABLES[0] and records[identifier].get("model_record") is True:
+                old = records[identifier]
+                if (identifier in seen or (old.get("sequence") and row.get("sequence")
+                                           and old["sequence"] != row["sequence"])):
+                    self._identity_issue(f"{relative}: {identifier} ID가 중복되었거나 기존 서열과 다릅니다.")
                     ambiguous_models.add(identifier)
+                    continue
+                seen.add(identifier)
                 records[identifier].update(row)
                 if relative == TABLES[0]:
                     records[identifier]["model_record"] = True
@@ -429,11 +463,20 @@ class ResultReader:
                     if row.get("cif_path") and not row.get("structure_stage"):
                         records[identifier]["structure_stage"] = "final_prediction"
         selected = {}
-        for i, pick in enumerate(self._csv("05_final/selected_candidates.csv")):
-            key = self._identifier(pick, i)
-            selected[key] = pick if key not in selected else None
+        selection_file = "05_final/selected_candidates.csv"
+        for i, pick in enumerate(self._csv(selection_file)):
+            key = self._join_key(pick, selection_file, i)
+            if key is None:
+                continue
+            if key in selected or key not in records or not selection_matches(records[key], pick):
+                self._identity_issue(f"{selection_file}: {key}의 선별 기록이 중복되거나 후보 정보와 다릅니다.")
+                selected[key] = None
+            else:
+                selected[key] = pick
         result = []
         for identifier in order:
+            if identifier in ambiguous_models:
+                continue
             row = records[identifier]
             row.setdefault("model_record", False)
             row["candidate_id"] = identifier
@@ -455,17 +498,13 @@ class ResultReader:
                     if row.get("structure_stage") and row["structure_stage"] != predictor:
                         row.setdefault("input_structure_stage", row["structure_stage"])
                     row.update(self._observation_stage({**row, "structure_stage": predictor}))
-            row["selected"] = identifier in selected
-            # Only the saved final selection table establishes a selection rank.
+            # Selection and rank must use the very same verified join.
             pick = selected.get(identifier)
+            if recorded_failure(row) and row.get("final_eligible") is True:
+                row["final_eligible"] = None
+            row["selected"] = pick is not None
             row.pop("selection_rank", None)
-            pick_engine = (pick or {}).get("predictor_engine") or (pick or {}).get("engine")
-            row_engine = row.get("predictor_engine") or row.get("engine")
-            if (pick and identifier not in ambiguous_models and type(pick.get("selection_rank")) is int and pick["selection_rank"] > 0
-                    and any(pick.get(key) for key in ("candidate_id", "design_id", "variant_id", "label"))
-                    and (not pick_engine or not row_engine or pick_engine == row_engine)
-                    and all(not pick.get(key) or not row.get(key) or pick[key] == row[key]
-                            for key in ("sequence", "ranking_scope"))):
+            if pick and type(pick.get("selection_rank")) is int and pick["selection_rank"] > 0:
                 row["selection_rank"] = pick["selection_rank"]
             row["exclusion_reasons"] = [reason for reason in str(row.get("exclusion_reason") or "").split(";") if reason]
             if not row["evaluated"] and row.get("design_screening_reason"):
@@ -532,7 +571,7 @@ class ResultReader:
         table = self._path(TABLES[0])
         expected = recorded.get("source_csv_sha256")
         annotations = recorded.get("models")
-        identifiers = [self._identifier(row, index) for index, row in enumerate(self._csv(TABLES[0]))]
+        identifiers = [self._join_key(row, TABLES[0], index) for index, row in enumerate(self._csv(TABLES[0]))]
         valid = (type(recorded.get("schema_version")) is int and recorded["schema_version"] in {1, 2} and isinstance(expected, str)
                  and table.is_file() and expected == sha256(table)
                  and isinstance(annotations, list) and all(isinstance(item, dict) for item in annotations))
@@ -708,16 +747,30 @@ class ResultReader:
             issue = "최신 계산 표의 해시가 일치하지 않습니다."
         issues = list(dict.fromkeys([*self.issues, *([issue] if issue else [])]))
         if self.config.get("run", {}).get("mode") == "complex":
-            failures = sum(bool(r.get("error")) for r in rows)
+            failures = sum(not _assessed(r) for r in rows)
             execution = self.state.get("execution", {}).get("state", "incomplete")
             if report_finalized and execution == "running":
                 execution = "complete"
-            status = "partial_failure" if (failures or issues) and execution == "complete" else execution
             expected = self.state.get("phases", {}).get("prediction", {}).get("total_models")
             if type(expected) is not int or expected < 0:
                 expected = final.get("total_models")
             if type(expected) is not int or expected < 0:
                 expected = None
+            if execution == "complete":
+                if not rows:
+                    issues.append("완료된 복합체의 모델 기록이 없습니다.")
+                for phase in ("prediction", "final"):
+                    total = self.state.get("phases", {}).get(phase, {}).get("total_models")
+                    if total is not None and (type(total) is not int or total != len(rows)):
+                        issues.append(f"{phase}: 복합체 모델 수가 기록과 다릅니다.")
+                prediction = self.state.get("phases", {}).get("prediction", {})
+                for name, count in (("completed_models", len(rows)), ("failed_models", failures)):
+                    if name in prediction and (type(prediction[name]) is not int or prediction[name] != count):
+                        issues.append(f"{name}: 복합체 모델 수가 기록과 다릅니다.")
+                if "successful_models" in final and (type(final["successful_models"]) is not int
+                                                     or final["successful_models"] != len(rows) - failures):
+                    issues.append("성공한 복합체 모델 수가 기록과 다릅니다.")
+            status = "partial_failure" if (failures or issues) and execution == "complete" else execution
             return {**population, "handoff_diagnostics": self.handoff_diagnostics(), "id": self.root.name, "mode": "complex", "name": self.config.get("run", {}).get("name", self.root.name),
                     "total": len(rows), "scored_total": sum(_assessed(r) for r in rows), "failed_candidates": failures, "issues": issues,
                     "mock": mock_records(self.config, rows), "status": status, "complete": status == "complete", "readonly": True,
@@ -745,8 +798,7 @@ class ResultReader:
         stage_failure = bool((cascade or {}).get("status") == "partial_failure"
                              or recorded_cascade.get("status") == "partial_failure"
                              or comparison.get("status") == "partial_failure")
-        failures = sum(bool(row.get("error") or row.get("prediction_error")
-                            or row.get("prediction_status") == "failed") for row in rows)
+        failures = sum(recorded_failure(row) for row in rows)
         finalized = "final" in self.state.get("phases", {})
         successful_execution = authoritative_status in {None, "complete"}
         status = authoritative_status or ("complete" if finalized else "incomplete")
@@ -805,7 +857,15 @@ class ResultReader:
             if "batches" in path.parts and any(parent.joinpath("compact_manifest.json").exists() for parent in path.parents if parent.is_relative_to(self.root)):
                 continue
             for index, row in enumerate(self._csv(str(path.relative_to(self.root)))):
-                row["candidate_id"] = self._identifier(row, index)
+                relative = str(path.relative_to(self.root))
+                key = self._join_key(row, relative, index)
+                if key is None:
+                    continue
+                original = candidates.get(key, {})
+                if row.get("sequence") and original.get("sequence") and row["sequence"] != original["sequence"]:
+                    self._identity_issue(f"{relative}: {key} ID가 중복되었거나 기존 서열과 다릅니다.")
+                    continue
+                row["candidate_id"] = key
                 row["observation_id"] = str(path.relative_to(self.root)) + ":" + str(index)
                 recorded_seed = self.config.get("run", {}).get("seed")
                 if row.get("engine") in {"boltz", "boltz2"} and (recorded_seed is not None or self.config.get("score", {}).get("boltz2", {}).get("seed") is not None):
@@ -1020,7 +1080,11 @@ class ResultReader:
             row = next((r for r in self.all_rows() if r["candidate_id"] == candidate_id), None)
             if row is None or not row.get("structure_file"):
                 raise FileNotFoundError("이 모델의 구조가 없습니다.")
-            data = self._json(row["structure_file"])
+            if observation_id is not None and observation_id != "complex:" + candidate_id:
+                raise ValueError("요청한 관측 ID가 복합체 모델과 다릅니다.")
+            data = self._json(row["structure_file"], structure_for=row)
+            if "candidate_id" in data and data["candidate_id"] != candidate_id:
+                raise ValueError("구조 파일과 요청한 복합체의 모델 ID가 다릅니다.")
             if not data or not isinstance(data.get("content"), str) or not data["content"]:
                 raise ValueError("저장된 복합체 구조가 손상되었습니다.")
             if data.get("pae") is not None:
@@ -1427,6 +1491,8 @@ class ResultReader:
             table["filtered_total"] = len(table["rows"])
         # Export the entire candidate set and preserve exploration criteria independently.
         all_table = self.candidates(limit=None)
+        if self.identity_issues:
+            raise ValueError(self.identity_issues[0])
         practice = mock_records(self.config, all_table["rows"])
         prefix = "MOCK_" if practice else ""
         if practice:
@@ -1457,12 +1523,24 @@ class ResultReader:
             return self._fasta(rows).encode(), "text/plain; charset=utf-8", prefix + "candidates.fasta"
         if format == "xlsx":
             from openpyxl import Workbook
+            from ..utils.spreadsheet import deterministic_xlsx, excel_text_chunks, force_text
             book = Workbook()
             sheet = book.active
             sheet.title = "All candidates"
             sheet.append(columns)
-            for row in rows:
+            overflow = None
+            for row_number, row in enumerate(rows, 2):
                 values = [json.dumps(native(row.get(key)), ensure_ascii=False, allow_nan=False) if isinstance(row.get(key), (dict, list)) else row.get(key) for key in columns]
+                # openpyxl silently truncates long cell strings on assignment.
+                for column, value in enumerate(values):
+                    if isinstance(value, str) and len(value.encode("utf-16-le")) > 65534:
+                        if overflow is None:
+                            overflow = book.create_sheet("Long values")
+                            overflow.append(["All candidates row", "column", "part", "value"])
+                        parts = excel_text_chunks(value)
+                        for index, part in enumerate(parts, 1):
+                            overflow.append([row_number, columns[column], f"{index}/{len(parts)}", part])
+                        values[column] = f"[Long values: row {row_number}, column {column+1}]"
                 sheet.append(values)
                 # Preserve exact identifiers while forcing uploaded text to data,
                 # rather than spreadsheet formulas.
@@ -1477,27 +1555,31 @@ class ResultReader:
                 encoded = json.dumps(native(value), ensure_ascii=False)
                 # Excel truncates strings at 32,767 characters. Preserve long
                 # config/artifact manifests in ordered, reconstructable chunks.
-                from ..utils.spreadsheet import excel_text_chunks
                 chunks = excel_text_chunks(encoded)
                 for index, chunk in enumerate(chunks):
                     manifest.append([key, f"{index + 1}/{len(chunks)}", chunk])
-            from ..utils.spreadsheet import deterministic_xlsx, force_text
             force_text(book)
             return deterministic_xlsx(book), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", prefix + "candidates.xlsx"
         if format == "html":
             payload = self._offline_payload(all_table, allowed, provenance, report_artifact=report_artifact)
             return self._offline_document(payload), "text/html; charset=utf-8", prefix + "report_offline.html"
         if format == "zip":
-            stream = io.BytesIO() if destination is None else destination
-            with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
-                if practice:
-                    archive.writestr("MOCK_README.txt", MOCK_NOTICE.encode())
-                archive.writestr("candidates.csv", csv_bytes())
-                archive.writestr("manifest.json", json.dumps(native(provenance), ensure_ascii=False, indent=2))
-                archive.writestr("candidates.fasta", self._fasta(rows).encode())
-                archive.writestr("report_offline.html", self._offline_document(self._offline_payload(all_table, allowed, provenance)))
-                for artifact in self.artifacts()["artifacts"]:
-                    archive.write(self.artifact_path(artifact["path"]), "run/" + artifact["path"])
+            from contextlib import nullcontext
+            from ..utils.atomic import atomic_writer
+            if destination is not None and Path(destination).resolve().is_relative_to(self.root):
+                raise ValueError("원본 ZIP은 실행 폴더 밖에 저장하세요.")
+            with (nullcontext(io.BytesIO()) if destination is None else atomic_writer(destination)) as stream:
+                if destination is not None:
+                    os.fchmod(stream.fileno(), 0o600)
+                with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+                    if practice:
+                        archive.writestr("MOCK_README.txt", MOCK_NOTICE.encode())
+                    archive.writestr("candidates.csv", csv_bytes())
+                    archive.writestr("manifest.json", json.dumps(native(provenance), ensure_ascii=False, indent=2))
+                    archive.writestr("candidates.fasta", self._fasta(rows).encode())
+                    archive.writestr("report_offline.html", self._offline_document(self._offline_payload(all_table, allowed, provenance)))
+                    for artifact in self.artifacts()["artifacts"]:
+                        archive.write(self.artifact_path(artifact["path"]), "run/" + artifact["path"])
             return stream.getvalue() if destination is None else destination, "application/zip", prefix + "result_package.zip"
         raise ValueError("내보내기 형식은 report_zip/csv/xlsx/fasta/html/zip 중 하나입니다.")
 

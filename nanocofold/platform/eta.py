@@ -14,6 +14,8 @@ from pathlib import Path
 
 import yaml
 
+from ..result_schema import check_model_ledger, recorded_failure
+
 
 def _file_identity(path):
     try:
@@ -99,7 +101,10 @@ def complex_model_observations(job, *, state=None, metadata_cache=None):
         payload = metadata_cache.read(result_path) if metadata_cache is not None else json.loads(result_path.read_text())
         if not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
             raise ValueError("Invalid complex result observations")
+        check_model_ledger(payload, allow_anonymous=True)
         rows, rows_recorded = payload["rows"], True
+        if any(row.get("evaluated") is True and recorded_failure(row) for row in rows):
+            raise ValueError("Conflicting complex model outcome")
         if any(not isinstance(row, dict) or type(row.get("evaluated")) is not bool for row in rows):
             raise ValueError("Invalid complex model outcome")
         if not settings and isinstance(payload.get("settings"), dict):
@@ -154,8 +159,7 @@ def refresh_complex_job(job, *, estimator=None):
         job["eta"] = estimator.estimate(job, complex_observation=observation)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
         job["progress"] = {"completed": None, "total": None}
-        base = job.get("eta") if isinstance(job.get("eta"), dict) else {}
-        job["eta"] = {**base, "completed": None, "total": None, "status": "unavailable",
+        job["eta"] = {"scope": "complex_prediction", "sample_count": 0, "completed": None, "total": None, "status": "unavailable",
                       "remaining_seconds": None, "lower_seconds": None, "upper_seconds": None}
     return job
 
@@ -169,15 +173,19 @@ class RuntimeEstimator:
         try:
             stat = path.stat()
             key = str(path)
-            identity = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
-            if self.cache.get(key, (None,))[0] != identity:
+            identity = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            cached = self.cache.get(key)
+            if cached is None or cached[0] != identity:
                 with path.open("rb") as stream:
                     stream.seek(max(0, stat.st_size - 1024))
                     tail = stream.read().decode("utf-8", errors="replace")
-                matches = re.findall(r"# exit=0 elapsed=([\d.]+)s", tail)
-                value = float(matches[-1]) if matches else None
-                self.cache[key] = (identity, value if value and math.isfinite(value) else None)
-            return self.cache[key][1]
+                if identity != _file_identity(path):
+                    return None
+                match = re.search(r"# exit=0 elapsed=([0-9]+(?:\.[0-9]+)?)s\s*\Z", tail)
+                value = float(match[1]) if match else None
+                cached = (identity, value if value and math.isfinite(value) else None)
+                self.cache[key] = cached
+            return cached[1]
         except (OSError, ValueError):
             return None
 

@@ -302,7 +302,7 @@ def collect_design_benchmark(source: Path) -> dict:
                 # success/failure CSVs may omit final_evaluated on successful
                 # rows; the reader's display defaults must not erase evidence.
                 for index, raw in enumerate(_csv_rows(run / "03_score/scored_candidates.csv")):
-                    identifier = reader._identifier(raw, index)
+                    identifier = reader._join_key(raw, "03_score/scored_candidates.csv", index)
                     rows.append({**normalized.get(identifier, {}), **raw, "candidate_id": identifier})
             if not rows:
                 rows = _csv_rows(run / "02_comparison/comparison_candidates.csv")

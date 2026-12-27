@@ -341,6 +341,8 @@ def metric_scope_records(rows: list[dict], mode: str) -> list[dict]:
 
 def _selection_display_records(rows: list[dict], selected_rows: list[dict] | None) -> list[dict]:
     """Join only unambiguous stored selection identities; never manufacture a selection rank."""
+    from .result_schema import selection_matches
+
     def identity(row):
         return _display_identity(row), str(row.get("predictor_engine") or row.get("engine") or "")
     all_counts = Counter(identity(row) for row in rows)
@@ -361,7 +363,9 @@ def _selection_display_records(rows: list[dict], selected_rows: list[dict] | Non
                 matches = by_identifier
             else:
                 ambiguous = any(not identity(entry)[1] or not key[1] for entry in by_identifier)
-        rank = matches[0].get("selection_rank") if len(matches) == 1 and all_counts[key] == 1 else None
+        valid_match = (key[0] is not None and len(matches) == 1 and all_counts[key] == 1
+                       and selection_matches(row, matches[0]))
+        rank = matches[0].get("selection_rank") if valid_match else None
         try:
             number = float(rank) if not isinstance(rank, bool) else float("nan")
             valid = number > 0 and number < float("inf") and number.is_integer()
@@ -507,6 +511,8 @@ def generate_report(
     population_scope = "provided_scored_records"
     if saved_reader and (run_dir / "03_score/scored_candidates.csv").is_file():
         saved_rows = saved_reader.all_rows()
+        if saved_reader.identity_issues:
+            raise ValueError(saved_reader.identity_issues[0])
         if saved_rows:
             scored_identities = {_display_identity(row) for row in _frame_records(scored, limit=len(scored))} if scored is not None else set()
             positions = {_display_identity(row): index for index, row in enumerate(_frame_records(scored, limit=len(scored)))} if scored is not None else {}

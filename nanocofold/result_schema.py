@@ -77,3 +77,55 @@ def structure_payload(payload: Mapping[str, Any], *, observation=None, mode: str
         "verification": {"status": "unavailable", "reason": "native_origin_not_recorded"},
     })
     return result
+
+
+def selection_matches(record, selection):
+    """Compare saved identities without requiring metadata absent in old selections."""
+    if not selection or recorded_failure(record) or recorded_failure(selection):
+        return False
+    for field in ("sequence", "ranking_scope", "source_sequence_id"):
+        left, right = record.get(field), selection.get(field)
+        if left and right and left != right:
+            return False
+    left = record.get("predictor_engine") or record.get("engine")
+    right = selection.get("predictor_engine") or selection.get("engine")
+    return not left or not right or left == right
+
+
+def recorded_failure(row):
+    return bool(row.get("error") or row.get("prediction_error") or
+                any(str(row.get(key, "")).strip().lower() in
+                    {"failed", "error", "interrupted", "canceled", "cancelled"}
+                    for key in ("prediction_status", "status")))
+
+
+def check_model_ledger(data, *, allow_anonymous=False):
+    """Validate raw model receipts before deriving any display fields."""
+    import json
+    # Hash the saved record before public error redaction and derived fields.
+    from .provenance import fingerprint
+    ids = set()
+    rows = data.get("rows")
+    if not isinstance(rows, list):
+        raise ValueError("복합체 모델 목록이 없습니다.")
+    anonymous = (allow_anonymous and data.get("schema_version") != 3
+                 and all(isinstance(r, dict) and "candidate_id" not in r and
+                         "observation_sha256" not in r for r in rows))
+    for index, row in enumerate(rows):
+        key = row.get("candidate_id") if isinstance(row, dict) else None
+        if anonymous:
+            key = str(index)
+        if (not isinstance(key, str) or not key or key.strip() != key or key in ids
+                or "\x00" in key):
+            raise ValueError("복합체 모델 ID가 중복되거나 잘못되었습니다.")
+        ids.add(key)
+        if ("observation_sha256" in row or
+                (data.get("schema_version") == 3 and row.get("evaluated") is True)):
+            record = {k: v for k, v in row.items() if k != "observation_sha256"}
+            if fingerprint(record) != row.get("observation_sha256"):
+                raise ValueError("복합체 모델 기록의 해시가 일치하지 않습니다.")
+        if (data.get("identity_fingerprint") is not None
+                and data["identity_fingerprint"] != row.get("identity_fingerprint")):
+            raise ValueError("복합체 모델의 실행 정보가 일치하지 않습니다.")
+    # JSON loads accepts Infinity and overflowing exponents by default.
+    json.dumps(rows, allow_nan=False)
