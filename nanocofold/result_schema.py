@@ -83,13 +83,46 @@ def selection_matches(record, selection):
     """Compare saved identities without requiring metadata absent in old selections."""
     if not selection or recorded_failure(record) or recorded_failure(selection):
         return False
+    for row in (record, selection):
+        if row.get("model_record") is False:
+            return False
+        if "final_evaluated" in row and row["final_evaluated"] is not True:
+            return False
     for field in ("sequence", "ranking_scope", "source_sequence_id"):
         left, right = record.get(field), selection.get(field)
         if left and right and left != right:
             return False
+    if "composite_score" in record and "composite_score" in selection:
+        import math
+        left, right = record["composite_score"], selection["composite_score"]
+        if left is not None or right is not None:
+            if any(type(v) not in (int, float) or not math.isfinite(v) for v in (left, right)):
+                return False
+            if left != right:
+                return False
     left = record.get("predictor_engine") or record.get("engine")
     right = selection.get("predictor_engine") or selection.get("engine")
     return not left or not right or left == right
+
+
+def saved_rank(selection):
+    """No rank is allowed in older ID-only files. Never round a fractional rank."""
+    value = selection.get("selection_rank")
+    if type(value) is int:
+        return value if value > 0 else None
+    if type(value) is float and value.is_integer() and 0 < value < 2**53:
+        return int(value)
+    if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 18:
+        return int(value) or None
+    return None
+
+
+def rank_scope(record, selection):
+    for row in (record, selection):
+        engine = row.get("predictor_engine") or row.get("engine") or row.get("ranking_scope")
+        if isinstance(engine, str) and engine:
+            return engine
+    return ""
 
 
 def recorded_failure(row):

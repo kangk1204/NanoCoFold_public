@@ -75,6 +75,40 @@ def setup(source, script, metadata):
     names = identities(meta)
 
 
+def _unique_fields(items):
+    obj = dict(items)
+    if len(obj) != len(items):
+        raise ValueError("Duplicate confidence field")
+    return obj
+
+
+def _command(path, seed):
+    args = json.loads(path.read_bytes())
+    if not isinstance(args, list):
+        raise ValueError("Expected a command argument list")
+
+    def integer(name, optional=False):
+        values = []
+        for i, token in enumerate(args):
+            if token == name:
+                values.append(args[i + 1] if i + 1 < len(args) else None)
+            elif isinstance(token, str) and token.startswith(name + "="):
+                values.append(token[len(name) + 1:])
+        if not values and optional:
+            return None
+        if len(values) != 1 or type(values[0]) not in (int, str) or not re.fullmatch(
+            r"[+-]?[0-9]+", str(values[0])
+        ):
+            raise ValueError(f"Missing, invalid or ambiguous command option {name}")
+        return int(values[0])
+
+    steps = integer("--sampling_steps")
+    count = integer("--diffusion_samples", optional=True)
+    if integer("--seed") != seed or steps <= 0 or (count is not None and count <= 0):
+        raise ValueError("Unexpected seed or sampling settings")
+    return steps, count
+
+
 def score_pair(script, f, sidecars):
     # Use fixed filenames because the upstream script derives sibling paths by name.
     with tempfile.TemporaryDirectory() as temp:
@@ -94,7 +128,10 @@ def score_pair(script, f, sidecars):
         for line in (root / "m_10_15.txt").read_text().splitlines():
             parts = line.split()
             if len(parts) >= 12 and parts[4] == "max" and set(parts[:2]) == {"A", "B"}:
-                return float(parts[5]), float(parts[11])
+                values = float(parts[5]), float(parts[11])
+                if not all(0 <= value <= 1 for value in values):
+                    raise ValueError(f"Invalid external score for {f.name}")
+                return values
         raise ValueError(f"Missing ipSAE chain pair for {f.name}")
 
 
@@ -109,13 +146,10 @@ def analyze(f):
     seed = int(f.relative_to(d / "results").parts[0])
     k, v = names[f.parent.name]
     rt = d / "results" / str(seed) / (k + "_" + v)
-    cmd = json.loads((rt / "command.json").read_text())
-    if not (
-        int(cmd[cmd.index("--seed") + 1]) == seed
-        and int(cmd[cmd.index("--sampling_steps") + 1]) > 0
-        and base == f"{k}_{v}_model_{idx}"
-        and f.is_relative_to(rt)
-    ):
+    command = rt / "command.json"
+    command_digest = sh(command)
+    _command(command, seed)
+    if base != f"{k}_{v}_model_{idx}" or not f.is_relative_to(rt):
         raise ValueError("Unexpected model identity or sampling settings")
 
     def fn(ty, ext="npz"):
@@ -151,9 +185,13 @@ def analyze(f):
                     ):
                         raise ValueError(f"{base}: invalid atom")
     a, b = model["A"], model["B"]
-    conf = json.loads(fn("confidence", "json").read_text())
-    pae = np.load(fn("pae"))["pae"]
-    pl = np.load(fn("plddt"))["plddt"]
+    conf = json.loads(fn("confidence", "json").read_bytes(), object_pairs_hook=_unique_fields)
+    with np.load(fn("pae")) as archive:
+        pae = archive["pae"]
+    with np.load(fn("plddt")) as archive:
+        pl = archive["plddt"]
+    if any(array.dtype.kind not in "ifu" for array in (pae, pl)):
+        raise ValueError(f"{base}: expected real numeric arrays")
     if pae.shape != (len(target) + len(seq),) * 2 or pl.shape != (len(pae),):
         raise ValueError(f"{base}: incorrect PAE or pLDDT dimensions")
     if np.any((pl < 0) | (pl > 100)):
@@ -249,6 +287,10 @@ def analyze(f):
         "areas": areas.tolist(),
         "path": str(f.relative_to(d)),
     }
+    if sh(command) != command_digest or any(
+        sh(f.with_name(name)) != digest for name, digest in hashes.items()
+    ):
+        raise ValueError(f"{base}: source files changed during comparison")
     return data
 
 
@@ -284,11 +326,9 @@ def model_paths(source, meta, seeds, *, selected=None):
             raise ValueError(f"Missing models for {stem}, seed {seed}")
         path = root / str(seed) / stem / "command.json"
         if path.exists():
-            cmd = json.loads(path.read_text())
-            steps.add(int(cmd[cmd.index("--sampling_steps") + 1]))
-            if "--diffusion_samples" in cmd and int(
-                cmd[cmd.index("--diffusion_samples") + 1]
-            ) != len(models):
+            sampling_steps, count = _command(path, seed)
+            steps.add(sampling_steps)
+            if count is not None and count != len(models):
                 raise ValueError("Model count differs from the command record")
     if len({len(bucket) for bucket in grid.values()}) != 1 or len(steps) > 1:
         raise ValueError("Unbalanced model counts or sampling settings")

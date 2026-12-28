@@ -27,7 +27,7 @@ def read_candidates(path, *extra):
         except csv.Error as exc:
             raise ValueError(f"후보 표 {reader.line_num}행을 읽지 못했습니다.") from exc
         source.seek(0)
-        return pd.read_csv(source, converters=dict.fromkeys(names, _text), index_col=False)
+        return pd.read_csv(source, converters=dict.fromkeys(names, _text), index_col=False, float_precision="round_trip")
 
 
 def check_keys(frame, key):

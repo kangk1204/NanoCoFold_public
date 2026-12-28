@@ -356,16 +356,20 @@ class ResultReader:
             with path.open(encoding="utf-8-sig", newline="") as handle:
                 reader = csv.DictReader(handle, strict=True)
                 columns = reader.fieldnames
-                if not columns or any(not key for key in columns) or len(set(columns)) != len(columns):
+                if not columns or any(not key.strip() or "\x00" in key for key in columns) or len(set(columns)) != len(columns):
                     raise ValueError("중복·누락 CSV 헤더")
                 rows = []
                 for row in reader:
-                    if None in row or any(value is None for value in row.values()):
-                        raise ValueError("CSV 열 개수 불일치")
+                    if None in row or any(value is None or "\x00" in value for value in row.values()):
+                        raise ValueError("CSV 열 개수 또는 문자 오류")
                     rows.append(public_error_data({key: _cell(value, key) for key, value in row.items()}))
             return rows
         except (ValueError, csv.Error, UnicodeError, OSError) as exc:
-            self.issues.append(f"{relative}: 읽을 수 없는 CSV ({exc})")
+            message = f"{relative}: 읽을 수 없는 CSV ({exc})"
+            if relative in TABLES or relative == "05_final/selected_candidates.csv":
+                self._identity_issue(message)
+            else:
+                self.issues.append(message)
             return []
 
     def _identity_issue(self, message):
@@ -431,6 +435,14 @@ class ResultReader:
                         if issue not in self.issues:self.issues.append(issue)
             return [model_observation_record(row, mode=mode) for row in rows]
         # Begin with all generated sequences; add evaluated metrics without dropping unscored rows.
+        from ..publication import tables_available
+        final = self.state.get("phases", {}).get("final", {})
+        if "tables_committed" in final and final["tables_committed"] is not True:
+            self._identity_issue("최신 계산 표가 확정되지 않아 이전 표를 사용할 수 없습니다.")
+            return []
+        if final.get("table_sha256") is not None and not tables_available(self.root, final):
+            self._identity_issue("최신 계산 표의 해시가 일치하지 않습니다.")
+            return []
         records, order, ambiguous_models = {}, [], set()
         sources = [path for path in TABLES[1:] if self._path(path).exists()]
         comparison = self.config.get("screen", {}).get("comparison", {}).get("enabled") is True
@@ -457,22 +469,38 @@ class ResultReader:
                     continue
                 seen.add(identifier)
                 records[identifier].update(row)
+                if relative != TABLES[0]:
+                    records[identifier].update(model_record=False, evaluated=False)
                 if relative == TABLES[0]:
                     records[identifier]["model_record"] = True
                     records[identifier]["evaluated"] = row.get("final_evaluated", True) is True
                     if row.get("cif_path") and not row.get("structure_stage"):
                         records[identifier]["structure_stage"] = "final_prediction"
         selected = {}
+        from ..result_schema import saved_rank, rank_scope
+        ranked_keys = {}
         selection_file = "05_final/selected_candidates.csv"
         for i, pick in enumerate(self._csv(selection_file)):
             key = self._join_key(pick, selection_file, i)
             if key is None:
                 continue
-            if key in selected or key not in records or not selection_matches(records[key], pick):
+            if (key in selected or key not in records or records[key].get("model_record") is not True
+                    or not selection_matches(records[key], pick)):
                 self._identity_issue(f"{selection_file}: {key}의 선별 기록이 중복되거나 후보 정보와 다릅니다.")
                 selected[key] = None
-            else:
-                selected[key] = pick
+                continue
+            if "selection_rank" in pick:
+                rank = saved_rank(pick)
+                slot = (rank_scope(records[key], pick), rank)
+                if rank is None or slot in ranked_keys:
+                    self._identity_issue(f"{selection_file}: {key}의 선별 순위가 잘못되었거나 중복되었습니다.")
+                    if slot in ranked_keys:
+                        selected[ranked_keys[slot]] = None
+                    selected[key] = None
+                    continue
+                ranked_keys[slot] = key
+                pick["selection_rank"] = rank
+            selected[key] = pick
         result = []
         for identifier in order:
             if identifier in ambiguous_models:
@@ -1478,6 +1506,27 @@ class ResultReader:
             query.pop("eligible", None)
         elif eligibility in {"true", "false"}:
             query["eligible"] = eligibility == "true"
+        def snapshot():
+            # The filtered and unfiltered reads must belong to the same generation.
+            stamps = []
+            for name in (*TABLES, "05_final/selected_candidates.csv", "complex_results.json",
+                         "run_state.json", "run_config.yaml"):
+                try:
+                    stamp = self._path(name).stat()
+                except FileNotFoundError:
+                    stamps.append(None)
+                else:
+                    stamps.append((stamp.st_dev, stamp.st_ino, stamp.st_size,
+                                   stamp.st_mtime_ns, stamp.st_ctime_ns))
+            return stamps
+
+        def check_snapshot():
+            if initial != snapshot():
+                raise ValueError("내보내는 중 결과 파일이 변경되었습니다. 다시 열어 확인하세요.")
+            if self.identity_issues:
+                raise ValueError(self.identity_issues[0])
+
+        initial = snapshot()
         table = self.candidates(**query, limit=None)
         if eligibility == "missing":
             column = "quality_eligible" if allowed.get("eligibility_basis") == "quality" else "final_eligible"
@@ -1491,8 +1540,7 @@ class ResultReader:
             table["filtered_total"] = len(table["rows"])
         # Export the entire candidate set and preserve exploration criteria independently.
         all_table = self.candidates(limit=None)
-        if self.identity_issues:
-            raise ValueError(self.identity_issues[0])
+        check_snapshot()
         practice = mock_records(self.config, all_table["rows"])
         prefix = "MOCK_" if practice else ""
         if practice:
@@ -1501,12 +1549,15 @@ class ResultReader:
             all_table["rows"] = [{**row, MOCK_MARKER: True} for row in all_table["rows"]]
         columns = all_table["columns"]
         if format == "report_zip":
-            return self._delivery_export(all_table, allowed, table)
+            result = self._delivery_export(all_table, allowed, table)
+            check_snapshot()
+            return result
         from ..utils.presentation import portable_metadata
         all_table = portable_metadata(all_table, root=self.root)
         rows = all_table["rows"]
         provenance = {"summary": self.summary(report_artifact=report_artifact), "filters": allowed, "filtered_ids": [row["candidate_id"] for row in table["rows"]],
                       **self.provenance()}
+        check_snapshot()
         if practice:
             provenance["mock_notice"] = MOCK_NOTICE
         provenance = portable_metadata(provenance, root=self.root)

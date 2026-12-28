@@ -109,8 +109,14 @@ def _zscore(series: pd.Series, higher_is_better: bool = True) -> pd.Series:
     # endpoint. Shift close, same-sign data before scaling (no overflow).
     low, high = float(values.min()), float(values.max())
     if (0 < low and low >= high / 2) or (high < 0 and high <= low / 2):
-        values = values.astype(float) - low
-    scale = values.abs().max()
+        if pd.api.types.is_integer_dtype(values.dtype):
+            # Float conversion before subtraction collapses adjacent large integers.
+            origin = int(values.min())
+            values = pd.Series([int(v) - origin if pd.notna(v) else np.nan for v in values],
+                               index=series.index, dtype=float, name=series.name)
+        else:
+            values = values.astype(float) - low
+    scale = values.astype(float).abs().max()
     if scale > 0:
         values = values / scale
     filled = values.fillna(values.median())
@@ -124,6 +130,11 @@ def _zscore(series: pd.Series, higher_is_better: bool = True) -> pd.Series:
 def composite_score(frame: pd.DataFrame, cfg: dict) -> pd.Series:
     if len(recorded_prediction_engines(frame)) > 1:
         raise ValueError("Mixed prediction engines require separate ranking cohorts; use engine_comparison.rank_and_select.")
+    # Index labels are not observation IDs. A failed row may share a label
+    # with a successful one, so filter and restore by unique position.
+    if not frame.index.is_unique:
+        scores = composite_score(frame.reset_index(drop=True), cfg)
+        return scores.set_axis(frame.index)
     weights, ignored = _available_weights(frame, cfg)
     for metric in (key for key, weight in ignored.items() if weight):
         _warnings.warn(

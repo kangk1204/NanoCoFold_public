@@ -46,6 +46,7 @@ def atomic_writer(path: Path, *, root: Path | None = None, prefix: str = ".publi
             os.fsync(handle.fileno())
         check_output(path, root)
         staged.replace(path)
+        created = False  # The staging name no longer belongs to this writer.
         try:
             directory = os.open(path.parent, os.O_RDONLY)
             try:
@@ -56,9 +57,13 @@ def atomic_writer(path: Path, *, root: Path | None = None, prefix: str = ".publi
             # The file has already been replaced. Expose reduced durability
             # without falsely reporting that publication itself failed.
             logging.getLogger(__name__).warning("파일 발행 완료, 디렉터리 동기화 미확인: %s: %s", path, exc)
-    finally:
+    except BaseException:
         if created:
-            staged.unlink(missing_ok=True)
+            try:
+                staged.unlink(missing_ok=True)
+            except OSError:
+                logging.getLogger(__name__).warning("임시 출력 파일 정리 실패: %s", staged, exc_info=True)
+        raise
 
 
 def write_bytes(path: Path, content: bytes, **kwargs) -> None:

@@ -341,14 +341,21 @@ def metric_scope_records(rows: list[dict], mode: str) -> list[dict]:
 
 def _selection_display_records(rows: list[dict], selected_rows: list[dict] | None) -> list[dict]:
     """Join only unambiguous stored selection identities; never manufacture a selection rank."""
-    from .result_schema import selection_matches
+    from .result_schema import selection_matches, rank_scope, saved_rank
 
     def identity(row):
         return _display_identity(row), str(row.get("predictor_engine") or row.get("engine") or "")
     all_counts = Counter(identity(row) for row in rows)
     selected = {}
+    scopes = {}
+    for row in rows:
+        scopes.setdefault(_display_identity(row), set()).add(rank_scope(row, {}))
+    ranks = Counter()
     for row in selected_rows or []:
         selected.setdefault(identity(row), []).append(row)
+        possible = scopes.get(_display_identity(row), set())
+        scope = rank_scope(row, {}) or (next(iter(possible)) if len(possible) == 1 else "")
+        ranks[scope, saved_rank(row)] += 1
     result = []
     for saved in rows:
         row = dict(saved)
@@ -365,12 +372,8 @@ def _selection_display_records(rows: list[dict], selected_rows: list[dict] | Non
                 ambiguous = any(not identity(entry)[1] or not key[1] for entry in by_identifier)
         valid_match = (key[0] is not None and len(matches) == 1 and all_counts[key] == 1
                        and selection_matches(row, matches[0]))
-        rank = matches[0].get("selection_rank") if valid_match else None
-        try:
-            number = float(rank) if not isinstance(rank, bool) else float("nan")
-            valid = number > 0 and number < float("inf") and number.is_integer()
-        except (TypeError, ValueError):
-            valid = False
+        number = saved_rank(matches[0]) if valid_match else None
+        valid = number is not None and ranks[rank_scope(row, matches[0]), number] == 1
         row["selection_rank"] = (int(number) if valid else "선별 순위 미기록·대응 모호" if matches or ambiguous
                                  else "미선별" if selected_rows is not None else "선별 미기록")
         result.append(row)
