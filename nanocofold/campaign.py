@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import re
 import subprocess
 import time
@@ -17,6 +18,7 @@ from .config import PROJECT_ROOT, cfg_get, dump_resolved, resolve_path
 from .utils import msa, seq, shell
 from .utils.misc import to_native
 from .utils.atomic import write_json, write_csv
+from .utils.candidate_tables import check_keys, read_checked_csv, read_reviews
 from . import __version__
 
 INITIAL_POOL_CDR3_IDENTITY = .85
@@ -44,10 +46,19 @@ def _save_csv(frame: pd.DataFrame, path: Path) -> None:
 
 def _read_library(path: Path) -> pd.DataFrame:
     """캐시된 후보 목록을 읽는다. 빈 칸이 있는 수치 열이 문자열로 굳어 순서가 바뀌는 것을 막는다."""
-    frame = pd.read_csv(path, keep_default_na=False, index_col=False, dtype={"design_id": str})
-    for column in ("esm_llr", "dev_severe"):
-        if column in frame.columns:
-            frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    numeric = ("esm_llr", "dev_severe")
+    text = ("design_id", "initial_design_id", "sequence", "cdr3", "mutation", "mutation_positions",
+            "source", "parent_engine", "library_strategy")
+    frame = read_checked_csv(path, keep_default_na=False, dtype=dict.fromkeys(text, str),
+                             na_values={name: [""] for name in numeric})
+    check_keys(frame, "design_id")
+    for column in numeric:
+        if column not in frame or frame.empty:
+            continue
+        values = frame[column]
+        if (pd.api.types.is_bool_dtype(values) or not pd.api.types.is_numeric_dtype(values)
+                or not values.dropna().map(math.isfinite).all()):
+            raise ValueError(f"후보 캐시의 {column} 값이 유한한 숫자 또는 빈 칸이 아닙니다.")
     return frame
 
 
@@ -480,11 +491,10 @@ def write_outputs(cfg: dict, root: Path, definition: dict, candidates: pd.DataFr
     readable = True
     if review_file.exists():
         try:
-            # index_col=False: 연구자가 쉼표를 더 넣은 줄에서 열이 한 칸씩 밀려 design_id 가
-            # 사라진 채 다시 저장되는 것을 막는다.
-            reviews = pd.read_csv(review_file, keep_default_na=False, index_col=False,
-                                  dtype={"design_id": str, "sequence_sha256": str})
-        except (pd.errors.EmptyDataError, pd.errors.ParserError) as exc:
+            reviews = read_reviews(review_file)
+            if not {"design_id", "sequence_sha256", "review_status", "reviewer", "reviewed_at"} <= set(reviews):
+                raise ValueError("검토표 필수 열이 없습니다.")
+        except (OSError, ValueError) as exc:
             readable = False
             warnings.append(f"candidate_review.csv 를 읽을 수 없습니다. 파일을 보존하며 검토 목록을 갱신하지 않습니다: {exc}")
             reviews = pd.DataFrame()

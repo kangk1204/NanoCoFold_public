@@ -93,7 +93,9 @@ def _geometry_metadata(row):
 def _cell(value, key):
     # Identifiers are opaque strings. A valid FASTA ID such as "false" or
     # "nan" must not become a boolean, missing value or fallback row ID.
-    if key.endswith(("_id", "_error")) or key in {"error", "label", "sequence", "target_chain", "binder_chain"}:
+    if key.endswith(("_id", "_error", "_path", "_dir")) or key in {
+            "error", "label", "sequence", "target_chain", "binder_chain", "cdr3", "cdr3_sequence",
+            "source", "library_strategy", "parent_engine", "mutation", "mutation_positions"}:
         return value if value is not None and value != "" else None
     if value is None or value.strip().lower() in {"", "nan", "null", "none", "inf", "-inf"}:
         return None
@@ -356,7 +358,8 @@ class ResultReader:
             with path.open(encoding="utf-8-sig", newline="") as handle:
                 reader = csv.DictReader(handle, strict=True)
                 columns = reader.fieldnames
-                if not columns or any(not key.strip() or "\x00" in key for key in columns) or len(set(columns)) != len(columns):
+                if (not columns or any(not key or key != key.strip() or "\x00" in key for key in columns)
+                        or len(set(columns)) != len(columns)):
                     raise ValueError("중복·누락 CSV 헤더")
                 rows = []
                 for row in reader:
@@ -870,8 +873,28 @@ class ResultReader:
         rows = []
         candidates = {row["candidate_id"]: row for row in self.all_rows()}
         scored = {identifier: row for identifier, row in candidates.items() if row["evaluated"]}
-        from ..utils.predictions import current_manifests
-        paths = sorted(current_manifests(self.root, self.issues.append))
+        from ..utils.predictions import current_manifests, verified_receipts
+        manifest_status = "not_recorded"
+        try:
+            receipts = verified_receipts(self.root, self.state)
+            paths = sorted(path for path in current_manifests(self.root, self.issues.append)
+                           if receipts is None or path in receipts)
+        except (ValueError, OSError) as exc:
+            # The committed score table has a separate receipt. Do not
+            # reconstruct model history from unverified files in the folder.
+            from ..publication import tables_available
+            final = self.state.get("phases", {}).get("final", {})
+            issue = f"예측 목록을 확인할 수 없습니다: {exc}"
+            manifest_status = "invalid"
+            if (final.get("tables_committed") is True and final.get("table_sha256")
+                    and tables_available(self.root, final)):
+                # Only the history was rejected. Already published, independently
+                # hashed score and selection tables may still be re-exported.
+                if issue not in self.issues:
+                    self.issues.append(issue)
+            else:
+                self._identity_issue(issue)
+            paths = []
         if not paths and self._has_archive_manifest():
             issue = "현재 예측 목록이 없고 보존 기록만 있습니다. 아래 관측은 점수표에서 읽었으며 예측 목록의 모델 수·실행 조건을 복원하지 않습니다."
             if issue not in self.issues:
@@ -998,7 +1021,7 @@ class ResultReader:
                     continue
                 observation = {**row, "observation_id": "scored:" + row["candidate_id"]}
                 observation.update(source_table="03_score/scored_candidates.csv",
-                                   observation_source="scored_table_only", prediction_manifest_status="not_recorded")
+                                   observation_source="scored_table_only", prediction_manifest_status=manifest_status)
                 observation.update(self._observation_stage(row))
                 observation.update(self._row_conditions(row))
                 if observation["stage"] == "first":
@@ -1044,7 +1067,8 @@ class ResultReader:
             if row.get("input_structure_stage"):
                 stage["input_structure_stage"] = row["input_structure_stage"]
             return stage
-        if engine == "colabfold" or structure_stage == "colabfold" or cascade and source_table.startswith(("02_screen/", "02b_mature_complex/")):
+        if cascade and (engine == "colabfold" or structure_stage == "colabfold"
+                        or source_table.startswith(("02_screen/", "02b_mature_complex/"))):
             return {"stage": "first", "structure_stage": "colabfold", "stage_label": "ColabFold 1차"}
         if cascade and (engine in {"boltz", "boltz2"} or source_table.startswith("02c_boltz2/") or structure_stage == "boltz2"):
             return {"stage": "final", "structure_stage": "boltz2", "stage_label": "Boltz-2 최종"}

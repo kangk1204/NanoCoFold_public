@@ -291,3 +291,107 @@ def test_incomplete_batch_rejected_before_export(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="Missing models"):
         report.main()
     assert not out.exists()
+
+
+@pytest.mark.skipif(
+    os.environ.get("NANOCOFOLD_BROWSER_TEST") != "1",
+    reason="browser opt-in",
+)
+def test_metric_change_keeps_camera_and_models(toy_report):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(
+            args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+        )
+        page = browser.new_page(offline=True)
+        page.set_default_timeout(5000)
+        page.goto((toy_report / "comparison.html").as_uri())
+        page.locator("#viewer").scroll_into_view_if_needed()
+        page.wait_for_function("viewer && viewer.getModel(0)")
+        page.evaluate("""() => {
+            const view = viewer.getView();
+            view[0] += 3.25;
+            viewer.setView(view);
+            window.beforeView = viewer.getView().slice();
+            window.beforeMol = viewer.getModel(0);
+        }""")
+        page.locator("#metric").select_option("cdr")
+        assert "계산할 수" in page.locator("#plot").inner_text()
+        page.locator("#metric").select_option("iptm")
+        page.evaluate("""() => new Promise(done =>
+            requestAnimationFrame(() => requestAnimationFrame(done)))""")
+        assert page.evaluate("viewer.getView()") == page.evaluate("window.beforeView")
+        assert page.evaluate("viewer.getModel(0) === window.beforeMol")
+        assert page.locator('#plot circle[stroke-width="2.5"]').count() == 2
+        browser.close()
+
+
+@pytest.mark.skipif(
+    os.environ.get("NANOCOFOLD_BROWSER_TEST") != "1",
+    reason="browser opt-in",
+)
+def test_deferred_view_draws_latest_pair_only(toy_report):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(
+            args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+        )
+        page = browser.new_page(viewport={"width": 320, "height": 650}, offline=True)
+        page.set_default_timeout(5000)
+        page.goto((toy_report / "comparison.html").as_uri())
+        assert page.locator("#viewer").bounding_box()["y"] > 650
+        page.locator('[data-k="example_2"]').click()
+        page.locator("#variant").select_option("other")
+        assert page.locator("#focus").is_disabled()
+        # A thin strip of the stage may appear when scrolling to the controls.
+        page.evaluate("""() => {
+            const top = document.getElementById("viewer").getBoundingClientRect().top;
+            window.scrollBy(0, top - innerHeight + 16);
+        }""")
+        page.evaluate("""() => new Promise(done =>
+            requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done))))""")
+        assert 0 < 650 - page.locator("#viewer").bounding_box()["y"] < 32
+        assert page.locator("#viewer canvas").count() == 0
+        page.evaluate("""() => {
+            window.added = [];
+            const proto = $3Dmol.GLViewer.prototype, add = proto.addModel;
+            proto.addModel = function(text, ...other) {
+                window.added.push(text);
+                return add.call(this, text, ...other);
+            };
+        }""")
+        page.locator("#viewer").scroll_into_view_if_needed()
+        page.wait_for_function("window.added.length >= 2")
+        assert page.evaluate("window.added.length") == 2
+        assert page.evaluate("window.added[0] === ref.pdb && alt.v === 'other'")
+        assert page.evaluate("""window.added[1] ===
+            transform(alt.pdb, cp(ref, alt).tf[+document.getElementById('align').value])""")
+        assert page.locator("#viewer canvas").is_visible()
+        browser.close()
+
+
+@pytest.mark.skipif(
+    os.environ.get("NANOCOFOLD_BROWSER_TEST") != "1",
+    reason="browser opt-in",
+)
+def test_sparse_models_show_chain_traces_instead_of_an_empty_cartoon(toy_report):
+    """This fixture has Cα points but no carbonyl O for orienting a ribbon."""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(
+            args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+        )
+        page = browser.new_page(viewport={"width": 1260, "height": 900}, offline=True)
+        page.set_default_timeout(5000)
+        page.goto((toy_report / "comparison.html").as_uri())
+        page.locator("#viewer").scroll_into_view_if_needed()
+        page.wait_for_function("viewer && viewer.models.length === 2")
+        assert "Cα" in page.locator("#hint").inner_text()
+        assert page.evaluate("""viewer.models.every(m => ["A", "B"].every(chain => {
+            const atoms = m.selectedAtoms({chain, atom:"CA"});
+            return atoms.length > 1 && atoms.every(a => a.style.cartoon.style === "trace");
+        }))""")
+        browser.close()

@@ -91,11 +91,28 @@ def cluster_cdr3(frame: pd.DataFrame, identity: float = 0.85, sequence_column: s
 
 
 def _numeric_metric(series: pd.Series) -> pd.Series:
-    """Do not let bool, including mixed object columns, become a numeric 1 or 0."""
-    if pd.api.types.is_bool_dtype(series.dtype):
-        return pd.Series(np.nan, index=series.index)
-    if not pd.api.types.is_numeric_dtype(series.dtype):
-        series = series.mask(series.map(lambda v: isinstance(v, (bool, np.bool_))).astype(bool))
+    """Only real measurements and their text representations can enter a score."""
+    dtype = series.dtype
+    if (pd.api.types.is_bool_dtype(dtype) or pd.api.types.is_complex_dtype(dtype)
+            or pd.api.types.is_datetime64_any_dtype(dtype) or pd.api.types.is_timedelta64_dtype(dtype)):
+        return pd.Series(np.nan, index=series.index, name=series.name)
+    if not pd.api.types.is_numeric_dtype(dtype):
+        # Sanitize objects before conversion. pandas can promote a single
+        # complex entry to a complex array, damaging even its real neighbors.
+        invalid = (bool, np.bool_, complex, np.complexfloating, np.datetime64, np.timedelta64)
+        def measurement(value):
+            if isinstance(value, invalid):
+                return np.nan
+            # Preserve exact integers. Decimal/exponent strings require a
+            # correctly rounded binary conversion before pandas inference.
+            if isinstance(value, str) and not re.fullmatch(r"[+-]?[0-9]+", value.strip()):
+                try:
+                    return float(value) if "_" not in value else np.nan
+                except ValueError:
+                    return np.nan
+            return value
+        series = pd.Series([measurement(x) for x in series], index=series.index,
+                           name=series.name, dtype=object)
     return pd.to_numeric(series, errors="coerce")
 
 
@@ -116,14 +133,23 @@ def _zscore(series: pd.Series, higher_is_better: bool = True) -> pd.Series:
                                index=series.index, dtype=float, name=series.name)
         else:
             values = values.astype(float) - low
-    scale = values.astype(float).abs().max()
+    # Promote the observations as well as their scale. A narrow Series can
+    # otherwise perform the division and moments in its storage precision.
+    # Convert after subtracting close integer values to retain their deltas.
+    values = values.astype(float)
+    scale = values.abs().max()
     if scale > 0:
         values = values / scale
     filled = values.fillna(values.median())
-    std = filled.std(ddof=0)
+    # Correct the rounding error of the first mean in residual space.
+    # For example, opposite two-point metrics must cancel *before* the
+    # ID tie-break. Never round the final scores or merge near-ties.
+    residual = filled - filled.mean()
+    centered = residual - residual.mean()
+    std = np.sqrt((centered * centered).mean())
     if std == 0 or np.isnan(std):
         return pd.Series(0.0, index=series.index)
-    z = (filled - filled.mean()) / std
+    z = centered / std
     return z if higher_is_better else -z
 
 

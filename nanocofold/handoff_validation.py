@@ -11,6 +11,7 @@ from Bio.Seq import Seq
 
 from .config import cfg_get
 from .utils import seq as seq_utils
+from .utils.candidate_tables import read_checked_csv, read_reviews
 
 
 _PELB_SIGNAL = "MKYLLPTAAAGLLLLAAQPAMA"  # 대장균 periplasm 신호펩티드(config/default.yaml 기본값)
@@ -55,6 +56,8 @@ def validate_handoff(run_dir: Path) -> dict:
         "n_synthesis_rows": 0,
     }
 
+    if errors:
+        return {"ok": False, "errors": errors, "warnings": warnings, **details}
     cfg = _load_config(run_dir / "run_config.yaml", errors)
     if cfg is not None and cfg_get(cfg, "run.mock", False):
         _add(errors, "mock_order_blocked", "MOCK practice results cannot be used for ordering.")
@@ -111,8 +114,8 @@ def _load_synthesis(path: Path, errors: list[dict[str, Any]]) -> pd.DataFrame | 
         _add(errors, "missing_synthesis_csv", f"Missing synthesis plate list: {path}")
         return None
     try:
-        return pd.read_csv(path, keep_default_na=False,
-                           dtype={"design_id": str, "variant_id": str, "sequence_sha256": str})
+        text = ("design_id", "variant_id", "sequence_sha256", "plate_id", "plate_position")
+        return read_checked_csv(path, keep_default_na=False, dtype=dict.fromkeys(text, str))
     except Exception as exc:  # noqa: BLE001
         _add(errors, "invalid_synthesis_csv", f"Could not read synthesis plate list: {exc}")
         return None
@@ -390,8 +393,11 @@ def _validate_row_eligibility(sheet: pd.DataFrame, errors: list[dict[str, Any]])
     for index, row in sheet.iterrows():
         if selection_held(row):
             _add(errors, "developability_review_required", f"{_row_id(row, index)}: developability review is incomplete.", row=index)
-    if "design_id" not in sheet or sheet["design_id"].isna().any() or sheet["design_id"].duplicated().any():
+    if ("design_id" not in sheet or sheet["design_id"].duplicated().any() or
+            any(_is_blank(x) or str(x) != str(x).strip() for x in sheet["design_id"])):
         _add(errors, "invalid_candidate_ids", "synthesis rows need unique non-empty design_id values.")
+    if "plate_position" in sheet and sheet["plate_position"].map(_is_blank).any():
+        _add(errors, "missing_plate_position", "Each recorded plate position must be non-empty.")
     if "plate_id" in sheet:
         if sheet["plate_id"].map(_is_blank).any():
             _add(errors, "invalid_plate_ids", "Every synthesis row must name its plate_id.")
@@ -478,7 +484,7 @@ def _validate_controls(sheet: pd.DataFrame, run_dir: Path, specificity_enabled: 
         _add(errors, "missing_controls_csv", "specificity handoff requires separate 05_final/controls.csv.")
         return
     try:
-        controls = pd.read_csv(controls_path)
+        controls = read_checked_csv(controls_path, dtype={"control_id": str, "reagent_id": str})
     except Exception as exc:  # noqa: BLE001
         _add(errors, "invalid_controls_csv", f"Could not read controls.csv: {exc}")
         return
@@ -535,9 +541,10 @@ def _load_candidate_reviews(
         _add(errors, "missing_candidate_review", "specificity handoff requires 05_final/candidate_review.csv approvals.")
         return {}
     try:
-        # index_col=False: 칸이 밀려 design_id 가 첫 열에서 사라진 채 승인으로 읽히지 않게 한다.
-        reviews = pd.read_csv(review_path, keep_default_na=False, index_col=False,
-                              dtype={"design_id": str, "sequence_sha256": str})
+        diagnostics = []
+        reviews = read_reviews(review_path, diagnostics=diagnostics)
+        for diagnostic in diagnostics:
+            _add(errors, "invalid_candidate_review", f"Could not read candidate_review.csv: {diagnostic}")
     except Exception as exc:  # noqa: BLE001
         _add(errors, "invalid_candidate_review", f"Could not read candidate_review.csv: {exc}")
         return {}

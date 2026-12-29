@@ -3,7 +3,6 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import html
-import csv
 import json
 import math
 import numbers
@@ -21,6 +20,7 @@ from .config import ASSET_ROOT, _external_viewer_url, cfg_get, resolve_run_artif
 from .binding_site_assessment import hotspot_assessment
 from .hotspots import requests_automatic_hotspots
 from .utils.misc import to_native
+from .utils.candidate_tables import read_candidates
 from .utils.mock_exports import mock_records
 from .utils.atomic import check_output, write_bytes
 from .utils.presentation import portable_metadata
@@ -759,15 +759,8 @@ def _safe_read_csv(path: Path, issues: list[str] | None = None, *, root: Path | 
             return pd.DataFrame()
     if path.exists():
         try:
-            with path.open(encoding="utf-8-sig", newline="") as handle:
-                reader = csv.reader(handle, strict=True)
-                columns = next(reader)
-                if not columns or any(not key for key in columns) or len(set(columns)) != len(columns):
-                    raise ValueError("CSV 헤더 오류")
-                if any(len(row) != len(columns) for row in reader):
-                    raise ValueError("CSV 열 개수 불일치")
-            return pd.read_csv(path)
-        except (OSError, ValueError, UnicodeError, csv.Error, StopIteration) as exc:
+            return read_candidates(path, "set_id", "residue", "chain_id", "chain")
+        except (OSError, ValueError) as exc:
             if issues is not None:
                 issues.append(f"{path.name}을 읽지 못했습니다 ({type(exc).__name__}). 해당 결합 부위 표는 미평가이며 원본 파일 복구가 필요합니다.")
             return pd.DataFrame()

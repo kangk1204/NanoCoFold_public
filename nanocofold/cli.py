@@ -10,13 +10,14 @@ import math
 import subprocess
 import sys
 import warnings
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from . import __version__
 
 from .console_progress import ConsoleProgress, activity, batch_detail, elapsed_text
 
 import pandas as pd
-from .utils.candidate_tables import read_candidates, check_keys
+from .utils.candidate_tables import read_candidates, check_keys, check_response_ids, prediction_outcomes
 import numpy as np
 
 from . import design_rfantibody, developability, handoff, mature, provenance, rank_select, report, screen, target_prep
@@ -873,6 +874,71 @@ def _resolved_target_cache(run_dir: Path, cached: dict) -> dict:
     return resolved
 
 
+def _positive_index(value) -> int:
+    """Accept exact one-based indices, including integers stored as '1.0'."""
+    if isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_, np.timedelta64)):
+        if 0 < value <= sys.maxsize:
+            return int(value)
+    elif isinstance(value, (float, np.floating)):
+        if 0 < value < 2**53 and value.is_integer():
+            return int(value)
+    elif isinstance(value, str) and value.isascii() and "_" not in value:
+        try:
+            number = Decimal(value)
+        except InvalidOperation:
+            pass
+        else:
+            if number.is_finite() and 0 < number <= sys.maxsize and number == number.to_integral_value():
+                return int(number)
+    raise ValueError("서열 위치와 길이는 양의 정수여야 합니다.")
+
+
+def _position_list(raw):
+    if not isinstance(raw, (tuple, list)):
+        raise ValueError("서열 위치 목록 형식이 잘못되었습니다.")
+    return [_positive_index(value) for value in raw]
+
+
+def _matching_target_records(cached, qc, frame, positions):
+    """A hash protects the file, not the independent state used at resume."""
+    if "chain_id" in qc and qc["chain_id"] != cached.get("chain_id", "A"):
+        return False
+    if "hotspot_seq_positions" in qc and _position_list(qc["hotspot_seq_positions"]) != positions:
+        return False
+    labels = qc.get("hotspots")
+    if labels is not None:
+        if not isinstance(labels, list) or len(labels) != len(positions):
+            return False
+        for field in ("hotspot_labels", "hotspot_pdb_labels"):
+            if cached.get(field) is not None and cached[field] != labels:
+                return False
+    if "hotspot_seq_labels" in cached:
+        expected = [f"{cached.get('chain_id', 'A')}:{value}" for value in positions]
+        if cached["hotspot_seq_labels"] != expected:
+            return False
+    group = qc.get("hotspot_set_id")
+    if group is None:
+        # Older receipts do not distinguish sets. Retain the membership test.
+        stored = {_positive_index(x) for x in frame["seq_position"].dropna()}
+        return set(positions).issubset(stored) and (bool(positions) or frame.empty)
+    if not {"set_id", "residue"}.issubset(frame):
+        return False
+    if "hotspot_sets" in cached:
+        sets = cached["hotspot_sets"]
+        if not isinstance(sets, list) or not sets or not isinstance(sets[0], dict):
+            return False
+        chosen = sets[0]
+        if (chosen.get("set_id") != group
+                or (labels is not None and chosen.get("residues") != labels)
+                or (chosen.get("residues_seq") and _position_list(chosen["residues_seq"]) != positions)):
+            return False
+    if not positions:
+        return frame.empty
+    rows = frame.loc[frame["set_id"] == str(group)]
+    return (_position_list(rows["seq_position"].tolist()) == positions
+            and (labels is None or rows["residue"].tolist() == labels))
+
+
 def _target_cache_valid(
     run_dir: Path, cached: dict, *, no_hotspots: bool = False, cfg: dict | None = None,
 ) -> bool:
@@ -884,7 +950,8 @@ def _target_cache_valid(
         return False
     try:
         qc = json.loads((phase_dir / "target_qc.json").read_text(encoding="utf-8"))
-        if int(qc.get("sequence_length", -1)) != len(str(cached.get("sequence", ""))):
+        if (not isinstance(qc, dict)
+                or _positive_index(qc.get("sequence_length")) != len(str(cached.get("sequence", "")))):
             return False
         fasta_path = phase_dir / "target_sequence.fasta"
         if not fasta_path.is_file():
@@ -896,7 +963,7 @@ def _target_cache_valid(
             != str(cached.get("sequence", ""))
         ):
             return False
-        positions = [int(value) for value in (cached.get("hotspot_seq_positions") or [])]
+        positions = _position_list(cached.get("hotspot_seq_positions", []))
         if (not positions and not no_hotspots) or (positions and no_hotspots) or any(
             position < 1 or position > len(str(cached.get("sequence", "")))
             for position in positions
@@ -905,15 +972,12 @@ def _target_cache_valid(
         hotspot_path = phase_dir / "hotspot_sets.csv"
         if not hotspot_path.is_file():
             return False
-        hotspot_frame = pd.read_csv(hotspot_path)
+        hotspot_frame = read_candidates(hotspot_path, "set_id", "residue", "seq_position")
         if "seq_position" not in hotspot_frame.columns:
             return False
-        stored_positions = set(
-            pd.to_numeric(hotspot_frame["seq_position"], errors="coerce").dropna().astype(int)
-        )
-        if no_hotspots and (stored_positions or cached.get("hotspot_labels") or cached.get("hotspot_seq_labels")):
+        if no_hotspots and (cached.get("hotspot_labels") or cached.get("hotspot_seq_labels")):
             return False
-        if not set(positions).issubset(stored_positions):
+        if not _matching_target_records(cached, qc, hotspot_frame, positions):
             return False
         msa_path = cached.get("target_msa")
         if msa_path not in (None, "", "empty"):
@@ -1026,9 +1090,10 @@ def _select_boltz_candidates(
         selected.attrs["boltz2_selection_policy"] = {"sort": [], "all_iptm_unassessed": True,
             "selected_ids": [], "unavailable_reason": "no_prediction_records" if predictions.empty else "selection_disabled"}
         return selected
-    prelim = _score_candidates(cfg, predictions, target, id_column=id_column)
+    prelim = _score_candidates(cfg, prediction_outcomes(predictions), target, id_column=id_column)
+    check_response_ids(predictions, prelim, id_column)
     prelim = prelim.copy()
-    iptm = pd.to_numeric(prelim.get("iptm", pd.Series(index=prelim.index, dtype=float)), errors="coerce")
+    iptm = rank_select._numeric_metric(prelim.get("iptm", pd.Series(index=prelim.index, dtype=float)))
     prelim["_selection_iptm"] = iptm.where(np.isfinite(iptm))
     fallback = prelim["_selection_iptm"].isna().all()
     if fallback:
@@ -1038,7 +1103,7 @@ def _select_boltz_candidates(
     else:
         sort_cols = ["_selection_iptm"]
         if "ipsae" in prelim.columns:
-            ipsae = pd.to_numeric(prelim["ipsae"], errors="coerce")
+            ipsae = rank_select._numeric_metric(prelim["ipsae"])
             prelim["_selection_ipsae"] = ipsae.where(np.isfinite(ipsae))
             if prelim["_selection_ipsae"].notna().any():
                 sort_cols.append("_selection_ipsae")
@@ -1052,14 +1117,32 @@ def _select_boltz_candidates(
     return selected
 
 
+_OBSERVATION_FIELDS = ("pred_dir", "engine", "target_chain", "binder_chain", "model_index",
+                       "prediction_error", "prediction_status")
+
+
 def _predictions_columns(frame: pd.DataFrame, id_column: str) -> pd.DataFrame:
     if id_column not in frame.columns:
         frame = frame.copy()
         frame[id_column] = pd.Series(dtype="object")
-    keep = [id_column] + [c for c in ("pred_dir", "engine", "target_chain", "binder_chain", "model_index") if c in frame.columns]
+    frame = prediction_outcomes(frame)
+    keep = [id_column] + [c for c in _OBSERVATION_FIELDS if c in frame.columns]
     recorded = frame[keep].copy()
     recorded["predictor_engine"] = rank_select.prediction_engine_labels(frame)
     return recorded
+
+
+def _link_predictions(request, predictions, key):
+    check_response_ids(request, predictions, key)
+    clean = _preserve_input_predictor_engine(request).drop(columns=list(_OBSERVATION_FIELDS), errors="ignore")
+    return clean.merge(_predictions_columns(predictions, key), on=key, how="left", validate="one_to_one")
+
+
+def _replace_predictions(initial, subset, replacements, key):
+    check_response_ids(subset, replacements, key)
+    # A path, its model number, chain pair and status are one observation.
+    kept = initial.loc[~initial[key].isin(subset[key])]
+    return pd.concat([kept, replacements], ignore_index=True)
 
 
 def _preserve_input_predictor_engine(frame: pd.DataFrame) -> pd.DataFrame:
@@ -1077,8 +1160,9 @@ def _score_candidates(cfg: dict, pred_frame: pd.DataFrame, target: dict, id_colu
     for candidate_number, (_, row) in enumerate(pred_frame.iterrows(), start=1):
         candidate_id = str(row[id_column])
         with activity(f"후보 {candidate_number}/{len(pred_frame)} 점수 계산 중 · {candidate_id}"):
-            if row.get("prediction_status") == "failed":
-                rows.append({id_column: candidate_id, "error": row.get("prediction_error") or "예측 엔진 실패"})
+            if str(row.get("prediction_status")) == "failed":
+                reason = row.get("prediction_error")
+                rows.append({id_column: candidate_id, "error": str(reason) if pd.notna(reason) and str(reason).strip() else "예측 엔진 실패"})
                 continue
             target_chain = str(row.get("target_chain", "A"))
             binder_chain = str(row.get("binder_chain", "B"))
@@ -1288,16 +1372,14 @@ def _prepared_hotspot_positions(
 
 
 def _target_hotspot_seq_positions(target: dict) -> list[int]:
-    raw_positions = target.get("hotspot_seq_positions") or []
-    positions: list[int] = []
-    for value in raw_positions:
-        positions.append(int(value))
+    raw_positions = target.get("hotspot_seq_positions")
+    positions = _position_list(raw_positions) if raw_positions is not None else []
     if positions:
         return positions
     for label in target.get("hotspot_seq_labels") or []:
         text = str(label)
         try:
-            positions.append(int(text.split(":", 1)[1] if ":" in text else text))
+            positions.append(_positive_index(text.split(":", 1)[1] if ":" in text else text))
         except (TypeError, ValueError, IndexError) as exc:
             raise ValueError(f"결합 부위 서열 라벨을 해석할 수 없습니다: {label}") from exc
     return positions
@@ -1326,16 +1408,52 @@ def _pick_pred_dir(row: pd.Series) -> Path | None:
 
 def _esm_zscores(series: pd.Series) -> pd.Series:
     """Normalize measured sequence priors without inventing missing scores."""
-    values = pd.to_numeric(series, errors="coerce").replace([np.inf, -np.inf], np.nan)
-    result = pd.Series(np.nan, index=values.index, dtype=float)
-    measured = values.dropna()
-    if measured.empty:
-        return result
-    scale = measured.abs().max()
-    scaled = measured / scale if scale > 0 else measured
-    std = scaled.std(ddof=0)
-    result.loc[measured.index] = (scaled - scaled.mean()) / std if std > 0 else 0.0
-    return result
+    values = rank_select._numeric_metric(series)
+    positions = np.flatnonzero(np.isfinite(values).fillna(False).to_numpy(dtype=bool))
+    result = np.full(len(values), np.nan)
+    # Unlike the composite score, ESM moments exclude unmeasured rows.
+    # Use positional scatter: two samples may share a DataFrame label.
+    if len(positions):
+        result[positions] = rank_select._zscore(values.iloc[positions]).to_numpy()
+    return pd.Series(result, index=series.index)
+
+
+def _attach_measurements(source, measured, key, *, structure=False):
+    """Make this stage authoritative without letting suffixes choose a value."""
+    if not source.columns.is_unique or not measured.columns.is_unique:
+        raise ValueError("점수 병합 전에 중복된 열 이름을 확인하세요.")
+    current = measured.copy()
+    if structure:
+        # The input's library origin and human-facing label describe the
+        # candidate. The scorer's namesakes describe its prediction. Keep
+        # both roles even when the response arrives in a different order.
+        provenance = {name: f"{name}_score" for name in ("source", "label")
+                      if name != key and name in source and name in current}
+        if (set(source) | set(current)).intersection(provenance.values()):
+            raise ValueError("점수 열 이름이 기존 입력 열과 충돌합니다.")
+        current = current.rename(columns=provenance)
+        # A whole batch can fail before the scorer creates these columns.
+        # No inherited path, decision or current score is valid in that case.
+        for field in ("cif_path", "iptm", "ipsae", "n_clashes", "hotspot_contact_frac",
+                      "pass_clash", "pass_iptm", "pass_ipsae", "pass_plddt", "pass_hotspot",
+                      "gray_ipsae", "pass_ipsae_strict", "pass_ipsae_strict_status",
+                      "pass_ipsae_strict_role", *sorted(rank_select._INTERFACE_RANK_METRICS)):
+            if field in source and field not in current:
+                current[field] = None
+    overlap = [name for name in source if name != key and name in current]
+    renamed = {name: f"input_{name}" for name in overlap}
+    occupied = set(source) | set(current)
+    if occupied.intersection(renamed.values()):
+        raise ValueError("이전 측정값을 보존할 열 이름이 이미 사용 중입니다.")
+    # Retain previously published *_score aliases, but only create them
+    # for real overlaps. An input field ending in _score is not evidence.
+    aliases = {name: f"{name}_score" for name in overlap if structure and name in measured}
+    if (occupied | set(renamed.values())).intersection(aliases.values()):
+        raise ValueError("점수 열 이름이 기존 입력 열과 충돌합니다.")
+    joined = source.rename(columns=renamed).merge(current, on=key, how="left", validate="one_to_one")
+    for name, alias in aliases.items():
+        joined[alias] = joined[name]
+    return joined
 
 
 def _finalize(
@@ -1367,25 +1485,12 @@ def _finalize(
     if set(metrics[id_column]) != set(candidates[id_column]):
         raise ValueError("후보 목록과 점수 표의 ID가 일치하지 않습니다.")
     state.add_warnings(scorer.iptm_missing_warnings(metrics.to_dict("records")))
-    merged = candidates.merge(metrics, on=id_column, how="left", suffixes=("", "_score"), validate="one_to_one")
-    merged = merged.loc[:, ~merged.columns.duplicated()]
-    if "error_score" in merged.columns:
-        # A source-stage error must not conceal a final scoring failure.
-        merged["input_error"] = merged.get("error")
-        merged["error"] = merged["error_score"]
+    merged = _attach_measurements(candidates, metrics, id_column, structure=True)
     score_errors = merged.get("error", pd.Series(None, index=merged.index, dtype="object")).notna()
     prediction_failed = merged.get("prediction_status", pd.Series("complete", index=merged.index)).eq("failed")
     merged["final_evaluated"] = (
         merged[id_column].isin(metrics[id_column]) & ~score_errors & ~prediction_failed
     )
-    # The scored structure is the provenance of these metrics. A design-stage
-    # path (or its CSV NaN) must never stand in for a missing prediction.
-    if "cif_path" in candidates.columns:
-        merged["input_cif_path"] = merged["cif_path"]
-        merged["cif_path"] = merged.get("cif_path_score", pd.Series(None, index=merged.index, dtype="object"))
-    for field in ("target_chain", "binder_chain"):
-        if field + "_score" in merged.columns:
-            merged[field] = merged[field + "_score"]
     if "error" in merged.columns:
         errors = merged[merged["error"].notna()][id_column].tolist()
         if errors:
@@ -1399,10 +1504,9 @@ def _finalize(
     # validation so missing IDs can never turn into the literal string "nan".
     merged[id_column] = merged[id_column].astype(str)
     esm_frame = esm_frame.astype({id_column: str})
-    merged = merged.merge(esm_frame, on=id_column, how="left", validate="one_to_one")
-    merged = merged.loc[:, ~merged.columns.duplicated()]
+    merged = _attach_measurements(merged, esm_frame, id_column)
     if "esm_llr" in merged.columns and merged["esm_llr"].notna().any():
-        merged["esm_score"] = pd.to_numeric(merged["esm_llr"], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        merged["esm_score"] = rank_select._numeric_metric(merged["esm_llr"]).replace([np.inf, -np.inf], np.nan)
     elif "esm_mean_logprob" in merged.columns and merged["esm_mean_logprob"].notna().any():
         merged["esm_score"] = _esm_zscores(merged["esm_mean_logprob"])
     else:
@@ -1776,6 +1880,8 @@ def _tier2_selection(cfg, candidates, tier1_metrics, id_column):
               "tie_break": "recorded_tier1_row_order", "missing_values": "last_per_metric; unavailable pdockq remains missing",
               "pdockq_unavailable_statuses_tied": ["no_interface", "missing_contact_atoms", "missing_plddt"],
               "calibrated_binding_probability": False}
+    if tier1_metrics is not None and (not tier1_metrics.empty or not candidates.empty):
+        check_response_ids(candidates, tier1_metrics, id_column)
     if tier1_metrics is not None and not tier1_metrics.empty and "pdockq" in tier1_metrics:
         columns = ["pdockq"]
         hotspot_weight = float(cfg_get(cfg, "rank.weights.hotspot_contact_frac", 0.5))
@@ -1784,6 +1890,9 @@ def _tier2_selection(cfg, candidates, tier1_metrics, id_column):
         policy["sort_columns_descending"] = columns
         # Explicit row-order tie breaking also makes multi-key sorting stable.
         ordered = tier1_metrics.assign(_tier1_row_order=np.arange(len(tier1_metrics)))
+        for metric in columns:
+            values = rank_select._numeric_metric(ordered[metric])
+            ordered[metric] = values.where(np.isfinite(values))
         if "hotspot_contact_frac" in columns:
             # Preserve the requested-residue diagnostic in the source table,
             # but do not use an incomplete mapping to prioritize a candidate.
@@ -1826,7 +1935,7 @@ def _tier2_and_finalize(
         policy_path = run_dir / "03_score" / "tier2_selection_policy.json"
         policy_path.parent.mkdir(parents=True, exist_ok=True)
         selection_policy.update(ordered_ids=ranked_ids, selected_ids=selected_ids, tier2_n=tier2_n)
-        policy_path.write_text(json.dumps(selection_policy, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        write_json(policy_path, selection_policy, root=run_dir)
     subset = candidates[candidates[id_column].isin(selected_ids)].copy()
 
     if (engine.lower() == "chai1" and bool(cfg_get(cfg, "screen.restraint.enabled", True))
@@ -1843,6 +1952,7 @@ def _tier2_and_finalize(
         cfg, run_dir / "02b_tier2", target, subset, engine=engine, mock=mock, dry_run=dry_run,
         id_column=id_column, sequence_column=sequence_column,
     )
+    check_response_ids(subset, predictions, id_column)
     boltz_top = int(cfg_get(cfg, "screen.boltz2_rescore_top", 0))
     if boltz_top > 0 and engine != "boltz2":
         boltz_subset = _select_boltz_candidates(cfg, candidates, predictions, target, id_column, boltz_top)
@@ -1853,15 +1963,9 @@ def _tier2_and_finalize(
             cfg, run_dir / "02c_boltz2", target, boltz_subset, engine="boltz2", mock=mock, dry_run=dry_run,
             id_column=id_column, sequence_column=sequence_column,
         )
-        predictions = pd.concat([predictions, boltz_predictions], ignore_index=True)
-        predictions = predictions.drop_duplicates(subset=[id_column], keep="last")
+        predictions = _replace_predictions(predictions, boltz_subset, boltz_predictions, id_column)
 
-    final_candidates = _preserve_input_predictor_engine(candidates).drop(columns=[c for c in ("pred_dir", "engine", "target_chain", "binder_chain", "model_index") if c in candidates.columns])
-    final_candidates = final_candidates.merge(
-        _predictions_columns(predictions, id_column),
-        on=id_column,
-        how="inner",
-    )
+    final_candidates = _link_predictions(subset, predictions, id_column)
     if not dry_run:
         state.set_phase("tier2", {"n": int(len(final_candidates)), "engine": engine, "dir": str(run_dir / "02b_tier2")})
 
@@ -1989,13 +2093,11 @@ def _screen_flow(cfg, run_dir, state, target, candidates):
         cfg, run_dir / "02_screen", target, candidates, engine=engine, mock=mock, dry_run=dry_run
     )
     if not dry_run:
+        check_response_ids(candidates, predictions, "design_id")
         state.set_phase("screen", {"engine": engine, "n": int(len(predictions))})
     if dry_run:
         print("[dry-run] 스코어링/리포트를 건너뜁니다.")
         return 0
-    merged_candidates = _preserve_input_predictor_engine(candidates).merge(
-        _predictions_columns(predictions, "design_id"), on="design_id", how="inner"
-    )
     boltz_top = int(cfg_get(cfg, "screen.boltz2_rescore_top", 0))
     if boltz_top > 0 and engine != "boltz2":
         boltz_subset = _select_boltz_candidates(cfg, candidates, predictions, target, "design_id", boltz_top)
@@ -2004,15 +2106,8 @@ def _screen_flow(cfg, run_dir, state, target, candidates):
         boltz_predictions = screen.predict_complexes(
             cfg, run_dir / "02c_boltz2", target, boltz_subset, engine="boltz2", mock=mock, dry_run=dry_run
         )
-        merged_candidates = merged_candidates.merge(
-            _predictions_columns(boltz_predictions, "design_id"),
-            on="design_id", how="left", suffixes=("", "_boltz"),
-        )
-        has_boltz = merged_candidates["pred_dir_boltz"].notna()
-        merged_candidates.loc[has_boltz, "pred_dir"] = merged_candidates.loc[has_boltz, "pred_dir_boltz"]
-        merged_candidates.loc[has_boltz, "engine"] = merged_candidates.loc[has_boltz, "engine_boltz"]
-        merged_candidates.loc[has_boltz, "predictor_engine"] = merged_candidates.loc[has_boltz, "predictor_engine_boltz"]
-        merged_candidates = merged_candidates.drop(columns=[c for c in merged_candidates.columns if c.endswith("_boltz")])
+        predictions = _replace_predictions(predictions, boltz_subset, boltz_predictions, "design_id")
+    merged_candidates = _link_predictions(candidates, predictions, "design_id")
     _finalize(cfg, run_dir, state, merged_candidates, target, None)
     return 0
 
@@ -2090,9 +2185,7 @@ def _mature_flow(cfg, run_dir, state, target, candidates, cdr_ranges):
         cfg, run_dir / "02b_mature_complex", target, candidates, engine=engine, mock=mock, dry_run=False,
         id_column="design_id", sequence_column="sequence",
     )
-    merged = candidates.merge(
-        predictions[["design_id", "pred_dir", "engine", "target_chain", "binder_chain"]], on="design_id", how="inner"
-    )
+    merged = _link_predictions(candidates, predictions, "design_id")
     _finalize(cfg, run_dir, state, merged, target, cdr_ranges)
     return 0
 
@@ -2177,6 +2270,8 @@ def _load_candidates(cfg, run_dir: Path, state: RunState) -> pd.DataFrame | None
     check_keys(frame, "design_id")
     if mode == "mature" and "source" not in frame:
         frame["source"] = cfg_get(cfg, "mature.library.strategy", "dms")
+    if predictions.empty and not frame.empty and predictions.attrs.get("stages_used"):
+        raise ValueError("예측 목록에 후보가 없습니다. 이전 단계의 경로를 재사용하지 않습니다.")
     if not predictions.empty:
         check_keys(predictions, "design_id")
         expected, observed = set(frame.design_id), set(predictions.design_id)
@@ -2185,10 +2280,7 @@ def _load_candidates(cfg, run_dir: Path, state: RunState) -> pd.DataFrame | None
             expected.discard("WT")
         if observed - expected or (mode != "design" and expected != observed):
             raise ValueError("저장된 후보와 예측 목록의 ID가 일치하지 않습니다.")
-        fields = _predictions_columns(predictions, "design_id")
-        frame = _preserve_input_predictor_engine(frame)
-        frame = frame.drop(columns=[c for c in fields if c != "design_id" and c in frame])
-        frame = frame.merge(fields, on="design_id", how="inner", validate="one_to_one")
+        frame = _link_predictions(frame.loc[frame.design_id.isin(observed)], predictions, "design_id")
     return _resolve_prediction_paths(_normalize_prediction_columns(frame), run_dir)
 
 
@@ -2226,30 +2318,9 @@ def _load_prediction_manifests(run_dir: Path, cfg: dict | None = None) -> pd.Dat
     """모든 predictions.csv 를 읽어 후보 ID별로 중복 제거한다 (boltz2 우선)."""
     frames: list[pd.DataFrame] = []
     stages_used = []
-    from .utils.predictions import current_manifests
-    recorded = RunState(run_dir).data.get("prediction_stages") if (run_dir / "run_state.json").is_file() else None
-    used = None
-    if recorded is not None:
-        if not isinstance(recorded, dict) or not isinstance(recorded.get("manifests"), list):
-            raise ValueError("예측 단계 기록이 손상되었습니다. 원본 상태 파일을 복구하세요.")
-        if not recorded["manifests"]:
-            # Absence of a receipt is a legacy format. An explicit empty receipt
-            # is a failed producer contract, never permission to use old stages
-            # or design coordinates. A fresh prediction attempt repairs it.
-            raise ValueError("예측 단계 기록이 비어 있습니다. 최신 코드로 분석을 재개한 뒤 score를 다시 실행하세요. 기존 결과는 유지됩니다.")
-        used = {}
-        for item in recorded["manifests"]:
-            if not isinstance(item, dict) or not isinstance(item.get("path"), str):
-                raise ValueError("예측 단계 기록이 손상되었습니다. 원본 상태 파일을 복구하세요.")
-            relative = Path(item["path"])
-            if relative.is_absolute() or ".." in relative.parts:
-                raise ValueError("예측 단계 기록은 실행 폴더 안의 상대 경로여야 합니다.")
-            path = resolve_run_artifact(run_dir, item["path"])
-            if (path is None or not path.resolve().is_relative_to(run_dir.resolve())
-                    or not path.is_file() or path.is_symlink()
-                    or hashlib.sha256(path.read_bytes()).hexdigest() != item.get("sha256")):
-                raise ValueError("기록된 예측 목록이 없거나 변경됐습니다. 원본을 복구하거나 분석을 재개하세요.")
-            used[path.resolve()] = item
+    from .utils.predictions import current_manifests, verified_receipts
+    saved = RunState(run_dir).data if (run_dir / "run_state.json").is_file() else {}
+    used = verified_receipts(run_dir, saved)
     for manifest in sorted(current_manifests(run_dir)):
         if used is not None:
             if manifest.resolve() not in used:
@@ -2268,10 +2339,14 @@ def _load_prediction_manifests(run_dir: Path, cfg: dict | None = None) -> pd.Dat
         except (OSError, ValueError, pd.errors.ParserError) as exc:
             raise ValueError(f"예측 목록을 읽지 못했습니다: {manifest}") from exc
         check_keys(frame, "design_id")
-        if "pred_dir" in frame.columns:
-            frame = frame[frame["pred_dir"].notna()]
-            frames.append(frame)
-            stages_used.append({"path": manifest.relative_to(run_dir).as_posix(), "sha256": hashlib.sha256(manifest.read_bytes()).hexdigest()})
+        if "pred_dir" not in frame.columns:
+            raise ValueError(f"예측 목록에 pred_dir 열이 없습니다: {manifest}")
+        frame = prediction_outcomes(frame)
+        failed = frame.get("prediction_status", pd.Series("", index=frame.index)).eq("failed").fillna(False)
+        if (frame["pred_dir"].fillna("").astype(str).str.strip().eq("") & ~failed).any():
+            raise ValueError(f"예측 목록에 pred_dir가 비어 있습니다: {manifest}")
+        frames.append(frame)
+        stages_used.append({"path": manifest.relative_to(run_dir).as_posix(), "sha256": hashlib.sha256(manifest.read_bytes()).hexdigest()})
     if not frames:
         return pd.DataFrame()
     combined = pd.concat(frames, ignore_index=True)

@@ -239,7 +239,16 @@ def test_batch_partial_submission_retry_preserves_review_selection_and_budget(ex
         expect(page.locator('#batch-submit')).to_be_enabled()
         expect(page.locator('#batch-rows')).to_contain_text('부분 결과 열기')
         expect(page.locator('#batch-rows')).to_contain_text('중단 전까지 저장된 부분 결과입니다. 완료·미완료 항목을 확인하세요.')
-        page.locator('#batch-submit').click()
+        # The busy state disables the button before the POST reaches Playwright.
+        # Require the exact response and the updated UI before counting requests.
+        with page.expect_response(
+            lambda r: r.request.method == 'POST' and r.url.endswith(f'/api/batches/{batch_id}/submit'),
+            timeout=5000,
+        ) as accepted:
+            page.locator('#batch-submit').click()
+            expect(page.locator('#batch-submit')).to_be_disabled()
+        assert accepted.value.ok
+        expect(page.locator('#batch-submit')).to_have_text('이미 제출된 분석')
         expect(page.locator('#batch-submit')).to_be_disabled()
         assert submissions == [{'review_sha256': 'unchanged-review', 'selected': ['one', 'two'], 'budget_seconds': 120}]
         page.locator('#language-select').select_option('en')

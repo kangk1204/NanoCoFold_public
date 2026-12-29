@@ -2211,16 +2211,19 @@
         )
         .join("\n");
     }
-    function display() {
-      ref = modelById($("wt").value);
-      alt = modelById($("alt").value);
-      const c = cp(ref, alt),
-        p = $("align").value === "0";
+    function highlightPair() {
       each("#plot circle", (e) => {
         let on = [ref.id, alt.id].includes(e.dataset.id);
         e.setAttribute("stroke", on ? "#102d40" : "white");
         e.setAttribute("stroke-width", on ? 2.5 : 1.5);
       });
+    }
+    function display() {
+      ref = modelById($("wt").value);
+      alt = modelById($("alt").value);
+      const c = cp(ref, alt),
+        p = $("align").value === "0";
+      highlightPair();
       $("mview").innerHTML =
         "<b>지금 고른 한 쌍</b>　" +
         (p
@@ -2315,16 +2318,49 @@
       ["#b74211", "#ffa95d"],
     ];
     let focusList = [];
+    // Keep controls synchronous. Only build the latest scene in a visible frame.
+    let inView = !("IntersectionObserver" in window);
+    let pending = false;
+    let frame = null;
+    function scheduleScene() {
+      if (inView && pending && frame === null)
+        frame = requestAnimationFrame(() => paintScene());
+    }
+    if (!inView) {
+      // Scrolling to the filters may reveal only the edge of the stage.
+      const observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[entries.length - 1];
+          inView = entry.isIntersecting &&
+            (entry.intersectionRatio >= 0.25 ||
+              entry.rootBounds?.height < entry.boundingClientRect.height);
+          scheduleScene();
+        },
+        { threshold: [0, 0.25] },
+      );
+      observer.observe($("viewer").parentElement);
+    }
+    window.addEventListener("beforeprint", () => {
+      if (!pending) return;
+      if (frame !== null) cancelAnimationFrame(frame);
+      paintScene(true);
+    });
     function draw() {
       buttonState("[data-m]", "m", mode);
-      let c = cp(ref, alt),
-        mat = c.tf[+$("align").value],
-        arr = [];
-      if (mode !== "alt") arr.push([ref.pdb, 0]);
-      if (mode !== "wt") arr.push([transform(alt.pdb, mat), 1]);
       focusList = uniq([...ref.p, ...alt.p].map((a) => a[1]));
       $("focus").disabled = !focusList.length && !selected;
       if ($("focus").disabled) zoom = false;
+      pending = true;
+      scheduleScene();
+    }
+    function paintScene(printing = false) {
+      frame = null;
+      if (!pending || (!inView && !printing)) return;
+      pending = false;
+      const mat = cp(ref, alt).tf[+$("align").value],
+        arr = [];
+      if (mode !== "alt") arr.push([ref.pdb, 0]);
+      if (mode !== "wt") arr.push([transform(alt.pdb, mat), 1]);
       if (!webgl) {
         trace(arr);
         return;
@@ -2338,22 +2374,28 @@
             defaultcolors: $3Dmol.rasmolElementColors,
           });
         $("fallback").style.display = "none";
-        viewer.clear();
-        viewer.removeAllLabels();
+        // Only models are added here. clear() also repaints empty intermediate scenes.
+        viewer.removeAllModels();
+        let traced = false;
         for (const [text, j] of arr) {
           const mol = viewer.addModel(text, "pdb");
-          for (let i = 0; i < 2; i++)
+          for (let i = 0; i < 2; i++) {
+            const chain = "AB"[i];
+            // 3Dmol's ribbon needs carbonyl O atoms to orient the backbone.
+            const sparse = !mol.selectedAtoms({ chain, atom: "O" }).length;
+            traced ||= sparse;
             mol.setStyle(
-              { chain: "AB"[i] },
+              { chain },
               {
                 cartoon: {
                   color: pal[j][i],
                   opacity: i && mode === "both" ? 0.65 : 1,
-                  style: "oval",
+                  style: sparse ? "trace" : "oval",
                   arrows: true,
                 },
               },
             );
+          }
           if ($("mutate").checked)
             mol.setStyle(
               { chain: "B", resi: changed() },
@@ -2376,7 +2418,9 @@
               true,
             );
         }
-        viewer.resize();
+        $("hint").textContent = traced
+          ? "주사슬 원자 정보가 부족한 사슬은 Cα 위치를 선으로 표시합니다. 드래그로 회전 · 스크롤로 확대"
+          : "드래그로 회전 · 스크롤로 확대";
         viewer.zoomTo(
           zoom ? { chain: "B", resi: selected ? [selected] : focusList } : {},
         );
@@ -2434,7 +2478,7 @@
       .join("");
     $("metric").onchange = () => {
       plot();
-      display();
+      highlightPair();
     };
     for (const id of ["csv", "csv2"])
       $(id).onclick = () => {

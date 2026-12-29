@@ -62,6 +62,40 @@ def attempt_configuration(root):
     return dict(attempt["configuration"])
 
 
+def verified_receipts(root, state):
+    """Return the exact set of input and prediction files for this attempt.
+
+    Only an absent legacy receipt permits directory discovery.
+    """
+    run_dir = Path(root).resolve()
+    if "prediction_stages" not in state:
+        return None
+    recorded = state["prediction_stages"]
+    if not isinstance(recorded, dict) or not isinstance(recorded.get("manifests"), list):
+        raise ValueError("예측 단계 기록이 손상되었습니다. 원본 상태 파일을 복구하세요.")
+    if not recorded["manifests"]:
+        # Absence of a receipt is a legacy format. An explicit empty receipt
+        # is a failed producer contract, never permission to use old stages
+        # or design coordinates. A fresh prediction attempt repairs it.
+        raise ValueError("예측 단계 기록이 비어 있습니다. 최신 코드로 분석을 재개한 뒤 score를 다시 실행하세요. 기존 결과는 유지됩니다.")
+    used = {}
+    for item in recorded["manifests"]:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            raise ValueError("예측 단계 기록이 손상되었습니다. 원본 상태 파일을 복구하세요.")
+        relative = Path(item["path"])
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError("예측 단계 기록은 실행 폴더 안의 상대 경로여야 합니다.")
+        path = run_dir / relative
+        if path.resolve() in used:
+            raise ValueError("예측 단계 기록에 중복된 경로가 있습니다.")
+        if (path.resolve() != path or not path.is_relative_to(run_dir)
+                or not path.is_file() or path.is_symlink()
+                or hashlib.sha256(path.read_bytes()).hexdigest() != item.get("sha256")):
+            raise ValueError("기록된 예측 목록이 없거나 변경됐습니다. 원본을 복구하거나 분석을 재개하세요.")
+        used[path.resolve()] = item
+    return used
+
+
 def current_manifests(root, warn=None):
     root = Path(root).resolve()
     for directory, children, files in os.walk(root, followlinks=False):

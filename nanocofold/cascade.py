@@ -16,7 +16,7 @@ import subprocess
 from pathlib import Path
 
 import pandas as pd
-from .utils.candidate_tables import read_candidates
+from .utils.candidate_tables import check_keys, check_response_ids, prediction_outcomes, read_candidates
 
 from .utils.mock_exports import marked_frame
 from .utils.atomic import check_output, write_csv, write_json
@@ -408,9 +408,7 @@ def _read_manifest(run_dir: Path, stage: Path, id_column: str) -> pd.DataFrame:
     if not path.exists():
         return pd.DataFrame(columns=[id_column, *PREDICTION_FIELDS])
     frame = read_candidates(path, id_column)
-    if id_column not in frame or frame[id_column].duplicated().any():
-        raise ValueError(f"cascade prediction manifest ID 손상: {path}")
-    frame[id_column] = frame[id_column].astype(str)
+    check_keys(frame, id_column)
     if "pred_dir" in frame:
         frame["pred_dir"] = frame["pred_dir"].map(
             lambda value: str(resolve_run_artifact(run_dir, value)) if not pd.isna(value) else value)
@@ -447,8 +445,8 @@ def _merge_predictions(candidates, predictions, id_column):
         result = stripped.copy()
         result["pred_dir"] = None
         return result
-    predictions = predictions.copy()
-    predictions[id_column] = predictions[id_column].astype(str)
+    check_response_ids(candidates, predictions, id_column, allow_partial=True)
+    predictions = prediction_outcomes(predictions)
     columns = [id_column, *[c for c in predictions if c != id_column and c not in stripped]]
     return stripped.merge(predictions[columns], on=id_column, how="left", validate="one_to_one")
 
