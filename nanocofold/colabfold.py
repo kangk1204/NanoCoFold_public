@@ -45,12 +45,37 @@ def settings(cfg: dict) -> dict:
     return values
 
 
+def _check_structure(path: Path, chains: dict) -> None:
+    structure = pdb_io.load_structure(path, strict=True)
+    pdb_io.validate_percent_confidence(structure)
+    if len(structure) != 1:
+        raise ValueError("ColabFold PDB에 모델 하나가 필요합니다.")
+    actual = [(c.id, pdb_io.chain_sequence(c)) for c in next(structure.get_models())]
+    if actual != list(chains.items()):
+        raise ValueError("ColabFold 출력 체인·서열 또는 순서가 입력과 다릅니다.")
+
+
+def _valid_score(value) -> bool:
+    return type(value) in (int, float) and 0 <= value <= 1
+
+
 def _normalize(raw: Path, identifier: str, destination: Path, chains: dict) -> int:
     """Only complete, sequence-matched model/score pairs become reusable outputs."""
-    from .score_complex import validate_pae
+    from .score_complex import real_array, validate_pae
     structures = sorted(raw.glob(identifier + "_unrelaxed_rank_*.pdb"))
     if not structures:
         raise ValueError("ColabFold 구조가 없습니다. 배치 로그와 GPU 메모리를 확인하세요.")
+    # A leftover rank 2 must never become the retained rank 1. Validate
+    # the complete native rank set before publishing even the first model.
+    ranked = {}
+    for source in structures:
+        rank_token = source.stem.removeprefix(identifier + "_unrelaxed_rank_").split("_", 1)[0]
+        if not rank_token.isascii() or not rank_token.isdecimal() or int(rank_token) in ranked:
+            raise ValueError("ColabFold 원본 순위가 잘못되었거나 중복되었습니다.")
+        ranked[int(rank_token)] = source
+    if set(ranked) != set(range(1, len(structures) + 1)):
+        raise ValueError("ColabFold 원본 순위는 1부터 누락 없이 있어야 합니다.")
+    structures = [ranked[n] for n in sorted(ranked)]
     destination.mkdir(parents=True, exist_ok=True)
     for index, source in enumerate(structures):
         suffix = source.name.removeprefix(identifier + "_unrelaxed_").removesuffix(".pdb")
@@ -58,22 +83,18 @@ def _normalize(raw: Path, identifier: str, destination: Path, chains: dict) -> i
         payload = json.loads(score_path.read_text())
         if not isinstance(payload, dict):
             raise ValueError("ColabFold 점수 JSON이 객체가 아닙니다.")
-        structure = pdb_io.load_structure(source)
-        models = list(structure.get_models())
-        if not models:
-            raise ValueError("ColabFold 출력 PDB에 모델이 없습니다.")
-        actual = {chain.id: pdb_io.chain_sequence(chain) for chain in models[0]}
-        if actual != chains:
-            raise ValueError("ColabFold 출력 체인·서열이 입력과 다릅니다.")
-        pae = np.asarray(payload.get("pae"), dtype=np.float32)
+        _check_structure(source, chains)
+        pae = real_array(payload.get("pae"), "PAE")
         validate_pae(pae, sum(map(len, chains.values())))
-        plddt = np.asarray(payload.get("plddt"), dtype=np.float32)
+        pae = pae.astype(np.float32)
+        validate_pae(pae)
+        plddt = real_array(payload.get("plddt"), "pLDDT")
         if plddt.shape != (pae.shape[0],) or not np.isfinite(plddt).all() or np.any((plddt < 0) | (plddt > 100)):
             raise ValueError("ColabFold pLDDT 크기·값 오류")
         confidence = {}
         for key in ("iptm", "ptm"):
             value = payload.get(key)
-            if type(value) not in (int, float) or not np.isfinite(value) or not 0 <= value <= 1:
+            if not _valid_score(value):
                 raise ValueError(f"ColabFold {key}가 누락되었거나 유효하지 않습니다.")
             confidence[key] = float(value)
         stem = f"colabfold_model_{index}"
@@ -90,17 +111,16 @@ def _valid_outputs(output: Path, chains: dict, expected_models: int) -> bool:
     from .score_complex import load_pae, validate_pae, load_confidence
     try:
         models = sorted(output.glob("colabfold_model_*.pdb"))
-        if len(models) != expected_models:
+        if expected_models < 1 or set(models) != {output / f"colabfold_model_{i}.pdb" for i in range(expected_models)}:
             return False
         for model in models:
-            actual = {chain.id: pdb_io.chain_sequence(chain) for chain in next(pdb_io.load_structure(model).get_models())}
-            if actual != chains:
-                return False
+            _check_structure(model, chains)
             from .score_complex import PredictionFiles
             pred = PredictionFiles(model, confidence_json=output / ("confidence_" + model.stem + ".json"),
                                    pae_npz=output / ("pae_" + model.stem + ".npz"), source="colabfold")
             validate_pae(load_pae(pred), sum(map(len, chains.values())))
-            if any(not np.isfinite(load_confidence(pred).get(key, np.nan)) for key in ("iptm", "ptm")):
+            confidence = load_confidence(pred)
+            if any(not _valid_score(confidence.get(key)) for key in ("iptm", "ptm")):
                 return False
         return True
     except (ValueError, OSError, TypeError, AttributeError, StopIteration):

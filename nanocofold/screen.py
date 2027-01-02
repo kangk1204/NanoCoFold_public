@@ -333,7 +333,7 @@ def _read_json_object(path: Path) -> dict:
 
 
 def _structure_chain_sequences(path: Path) -> dict[str, str]:
-    structure = pdb_io.load_structure(path)
+    structure = pdb_io.load_structure(path, strict=True)
     models = list(structure.get_models())
     if len(models) != 1:
         raise ValueError("예측 파일은 모델 1개를 포함해야 합니다.")
@@ -341,16 +341,15 @@ def _structure_chain_sequences(path: Path) -> dict[str, str]:
 
 
 def _valid_pae_file(path: Path, residue_count: int) -> bool:
-    with np.load(path) as data:
-        pae_key = "pae" if "pae" in data else "PAE" if "PAE" in data else None
-        if pae_key is None:
+    from .score_complex import load_pae_sources, validate_pae
+    try:
+        values = load_pae_sources(path)
+        if values is None:
             return False
-        pae = np.asarray(data[pae_key])
-        return (
-            pae.shape == (residue_count, residue_count)
-            and bool(np.isfinite(pae).all())
-            and bool((pae >= 0).all())
-        )
+        validate_pae(values, residue_count)
+    except ValueError:
+        return False
+    return True
 
 
 def _valid_chai_artifacts(
@@ -371,7 +370,7 @@ def _valid_chai_artifacts(
         for index, cif in enumerate(sorted(expected_paths, key=lambda path: int(path.stem.rsplit("_", 1)[1]))):
             actual_chains = _structure_chain_sequences(cif)
             if (sum(len(sequence) for sequence in actual_chains.values()) != int(expected_residue_count)
-                    or expected_chains is not None and actual_chains != expected_chains):
+                    or expected_chains is not None and list(actual_chains.items()) != list(expected_chains.items())):
                 return False
             scores = out_dir / f"scores_extra_idx_{index}.npz"
             if index == 0 and not scores.is_file():
@@ -380,9 +379,16 @@ def _valid_chai_artifacts(
                 return False
             # Native confidence belongs to this sample; it cannot be borrowed
             # from sample 0 when another requested model is missing.
-            with np.load(out_dir / f"scores.model_idx_{index}.npz") as data:
+            from .score_complex import PredictionFiles, load_confidence, load_pae
+            native = out_dir / f"scores.model_idx_{index}.npz"
+            with np.load(native, allow_pickle=False) as data:
                 if not data.files:
                     return False
+                has_pae = "pae" in data or "PAE" in data
+            sample = PredictionFiles(cif, scores_npz=native, pae_npz=scores, source="chai1")
+            load_confidence(sample)
+            if has_pae:
+                load_pae(sample)  # detect conflicts with the validated extra array
         return True
     except Exception:  # noqa: BLE001 - cache integrity check must treat all parse failures as non-reusable.
         return False
@@ -407,7 +413,7 @@ def _valid_boltz_artifacts(
         for structure in structures:
             actual_chains = _structure_chain_sequences(structure)
             residue_count = sum(len(sequence) for sequence in actual_chains.values())
-            if residue_count < 1 or expected_chains is not None and actual_chains != expected_chains:
+            if residue_count < 1 or expected_chains is not None and list(actual_chains.items()) != list(expected_chains.items()):
                 return False
             confidence_path = structure.parent / f"confidence_{structure.stem}.json"
             pae_path = structure.parent / f"pae_{structure.stem}.npz"

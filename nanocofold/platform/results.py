@@ -15,7 +15,7 @@ from pathlib import Path
 
 import yaml
 
-from ..result_schema import check_model_ledger, recorded_failure, selection_matches
+from ..result_schema import check_model_ledger, prediction_incomplete, recorded_failure, selection_matches
 from ..config import ASSET_ROOT, resolve_run_artifact
 from ..binding_site_assessment import hotspot_filter_fraction
 from ..utils.mock_exports import MOCK_MARKER, MOCK_NOTICE, mock_records
@@ -94,7 +94,7 @@ def _cell(value, key):
     # Identifiers are opaque strings. A valid FASTA ID such as "false" or
     # "nan" must not become a boolean, missing value or fallback row ID.
     if key.endswith(("_id", "_error", "_path", "_dir")) or key in {
-            "error", "label", "sequence", "target_chain", "binder_chain", "cdr3", "cdr3_sequence",
+            "error", "prediction_status", "label", "sequence", "target_chain", "binder_chain", "cdr3", "cdr3_sequence",
             "source", "library_strategy", "parent_engine", "mutation", "mutation_positions"}:
         return value if value is not None and value != "" else None
     if value is None or value.strip().lower() in {"", "nan", "null", "none", "inf", "-inf"}:
@@ -184,6 +184,34 @@ def _assessed(row):
     """Count recorded successful model evaluations, never a contradictory failure."""
     return (row.get("model_record", True) is True and row.get("evaluated") is True
             and not recorded_failure(row))
+
+
+def _first_stage_has_score(row):
+    """A missing or failed first stage cannot borrow the final model's status."""
+    if row.get("model_record") is not True or row.get("colabfold_error"):
+        return False
+    for metric in METRICS + ADDITIONAL_METRICS:
+        value = row.get("colabfold_" + metric)
+        if metric in GEOMETRY_METADATA or type(value) not in (int, float):
+            continue
+        try:
+            if math.isfinite(value):
+                return True
+        except OverflowError:
+            # Python integers can exceed the range of report numbers.
+            continue
+    return False
+
+
+def _reset_manifest_scores(row):
+    """Only the matching score receipt or native model can establish these fields."""
+    for key in METRICS + ADDITIONAL_METRICS + (
+        "native_confidence", "complex_iptm", "composite_score", "rank", "final_rank",
+        "scored", "score_stage", "selected", "selection_rank", "evaluated", "final_eligible",
+        "prediction_sample_index", "prediction_sample_selection", "prediction_retained_sample_count",
+    ):
+        if key in row:
+            row[key] = None
 
 
 def _pack_offline_pae(structure, arrays):
@@ -521,6 +549,13 @@ class ResultReader:
                 except (ValueError, OSError):
                     pass
             row["evaluated"] = row.get("evaluated", False)
+            if prediction_incomplete(row):
+                # Preserve the raw CSV, the literal status and diagnostic fields.
+                # Neither a prior coordinate nor a stale score proves completion.
+                row.update(evaluated=False, cif_path=None, final_eligible=None)
+                for key in METRICS + ADDITIONAL_METRICS + ("rank", "final_rank", "composite_score", "complex_iptm"):
+                    if key in row:
+                        row[key] = None
             if comparison and row["evaluated"] and row.get("cif_path"):
                 predictor = row.get("predictor_engine") or row.get("engine")
                 if predictor:
@@ -562,9 +597,7 @@ class ResultReader:
                 if not row["evaluated"]:
                     for key in METRICS + ADDITIONAL_METRICS + ("rank", "final_rank", "composite_score"):
                         row[key] = None
-                row["first_stage_evaluated"] = bool(
-                    not row.get("colabfold_error") and any(
-                        row.get("colabfold_" + metric) is not None for metric in METRICS))
+                row["first_stage_evaluated"] = _first_stage_has_score(row)
             row["missing_metrics"] = [metric for metric in METRICS if row.get(metric) is None]
             for metric in METRICS:
                 row.setdefault(metric, None)
@@ -776,6 +809,13 @@ class ResultReader:
         issue = publication_issue(final)
         if final.get("table_sha256") is not None and not tables_available(self.root, final):
             issue = "최신 계산 표의 해시가 일치하지 않습니다."
+        if "final" in self.state.get("phases", {}) and self.config.get("run", {}).get("mode") != "complex":
+            # A completed score is independent of failures in other attempts.
+            # Show those failures even if no details have been expanded yet.
+            candidates = {row["candidate_id"]: row for row in rows}
+            paths, _ = self._prediction_manifests()
+            for path in paths:
+                self._read_observation_manifest(path, candidates)
         issues = list(dict.fromkeys([*self.issues, *([issue] if issue else [])]))
         if self.config.get("run", {}).get("mode") == "complex":
             failures = sum(not _assessed(r) for r in rows)
@@ -861,24 +901,16 @@ class ResultReader:
                                "restraint": self.config.get("screen", {}).get("restraint", {}),
                                "target": self.config.get("target", {})}, "readonly": True}
 
-    def observations(self, candidate_id=None):
-        if self.retained:
-            rows = [_geometry_metadata(row) for row in copy.deepcopy(self.retained["observations"]["rows"])]
-            return {"rows": [r for r in rows if candidate_id is None or r["candidate_id"] == candidate_id],
-                    "issues": self.issues}
-        if self.config.get("run", {}).get("mode") == "complex":
-            return {"rows": [{**r, "observation_id": "complex:"+r["candidate_id"]} for r in self.all_rows() if candidate_id is None or r["candidate_id"] == candidate_id], "issues": self.issues}
-        from .. import score_complex
-        from ..config import cfg_seed
-        rows = []
-        candidates = {row["candidate_id"]: row for row in self.all_rows()}
-        scored = {identifier: row for identifier, row in candidates.items() if row["evaluated"]}
-        from ..utils.predictions import current_manifests, verified_receipts
+    def _prediction_manifests(self):
+        """Resolve the same active receipts for summary and detail views."""
+        from ..utils.predictions import ARCHIVE_DIRECTORIES, current_manifests, verified_receipts
         manifest_status = "not_recorded"
         try:
             receipts = verified_receipts(self.root, self.state)
-            paths = sorted(path for path in current_manifests(self.root, self.issues.append)
-                           if receipts is None or path in receipts)
+            # Current runs already have a checked list. Avoid walking every
+            # model directory just to open the summary of such a run.
+            paths = (sorted(current_manifests(self.root, self.issues.append)) if receipts is None
+                     else sorted(path for path in receipts if path.name == "predictions.csv"))
         except (ValueError, OSError) as exc:
             # The committed score table has a separate receipt. Do not
             # reconstruct model history from unverified files in the folder.
@@ -899,25 +931,58 @@ class ResultReader:
             issue = "현재 예측 목록이 없고 보존 기록만 있습니다. 아래 관측은 점수표에서 읽었으며 예측 목록의 모델 수·실행 조건을 복원하지 않습니다."
             if issue not in self.issues:
                 self.issues.append(issue)
+        current = []
         for path in paths:
-            # Saved attempts remain downloadable audit evidence, but must not
-            # duplicate active models or turn a recovered run into a failure.
-            # Inspect only descendants: the run's own ancestors may have any name.
-            if {".history", ".compact", "source_snapshot"}.intersection(path.relative_to(self.root).parts[:-1]):
+            parts = path.relative_to(self.root).parts[:-1]
+            if ARCHIVE_DIRECTORIES.intersection(parts):
                 continue
-            if "batches" in path.parts and any(parent.joinpath("compact_manifest.json").exists() for parent in path.parents if parent.is_relative_to(self.root)):
+            if "batches" in parts and any(
+                (parent / "compact_manifest.json").exists()
+                for parent in path.parents if parent.is_relative_to(self.root)
+            ):
                 continue
-            for index, row in enumerate(self._csv(str(path.relative_to(self.root)))):
-                relative = str(path.relative_to(self.root))
-                key = self._join_key(row, relative, index)
-                if key is None:
-                    continue
-                original = candidates.get(key, {})
-                if row.get("sequence") and original.get("sequence") and row["sequence"] != original["sequence"]:
-                    self._identity_issue(f"{relative}: {key} ID가 중복되었거나 기존 서열과 다릅니다.")
-                    continue
-                row["candidate_id"] = key
-                row["observation_id"] = str(path.relative_to(self.root)) + ":" + str(index)
+            current.append(path)
+        return current, manifest_status
+
+    def _read_observation_manifest(self, path, candidates):
+        """Validate attempted observations without reading any coordinates."""
+        relative = str(path.relative_to(self.root))
+        result = []
+        seen_issues = set(self.issues)
+        for index, row in enumerate(self._csv(relative)):
+            key = self._join_key(row, relative, index)
+            if key is None:
+                continue
+            original = candidates.get(key, {})
+            if row.get("sequence") and original.get("sequence") and row["sequence"] != original["sequence"]:
+                self._identity_issue(f"{relative}: {key} ID가 중복되었거나 기존 서열과 다릅니다.")
+                continue
+            row["candidate_id"] = key
+            row["observation_id"] = relative + ":" + str(index)
+            failed = recorded_failure(row) or row.get("prune_reason") == "failed_first_stage"
+            if failed:
+                issue = f"{key}: 예측을 완료하지 못해 해당 관측의 구조와 점수를 표시하지 않습니다."
+                if issue not in seen_issues:
+                    self.issues.append(issue)
+                    seen_issues.add(issue)
+            result.append((row, failed))
+        return result
+
+    def observations(self, candidate_id=None):
+        if self.retained:
+            rows = [_geometry_metadata(row) for row in copy.deepcopy(self.retained["observations"]["rows"])]
+            return {"rows": [r for r in rows if candidate_id is None or r["candidate_id"] == candidate_id],
+                    "issues": self.issues}
+        if self.config.get("run", {}).get("mode") == "complex":
+            return {"rows": [{**r, "observation_id": "complex:"+r["candidate_id"]} for r in self.all_rows() if candidate_id is None or r["candidate_id"] == candidate_id], "issues": self.issues}
+        from .. import score_complex
+        from ..config import cfg_seed
+        rows = []
+        candidates = {row["candidate_id"]: row for row in self.all_rows()}
+        scored = {identifier: row for identifier, row in candidates.items() if _assessed(row)}
+        paths, manifest_status = self._prediction_manifests()
+        for path in paths:
+            for row, failed in self._read_observation_manifest(path, candidates):
                 recorded_seed = self.config.get("run", {}).get("seed")
                 if row.get("engine") in {"boltz", "boltz2"} and (recorded_seed is not None or self.config.get("score", {}).get("boltz2", {}).get("seed") is not None):
                     recorded_seed = cfg_seed(self.config, "score.boltz2.seed", historical=True)
@@ -935,20 +1000,30 @@ class ResultReader:
                     row.setdefault("input_structure_stage", candidate["input_structure_stage"])
                 stage = self._observation_stage(row, row["source_table"])
                 row.update(stage)
-                # Prediction manifests do not establish geometry for a model.
-                # Restore receipts only from a score matching its structure.
-                for key in GEOMETRY_METADATA:
-                    row[key] = None
+                _reset_manifest_scores(row)
+                if failed:
+                    # An attempt may have failed after writing a partial file, or
+                    # its directory may still contain a previous attempt's files.
+                    row.update(scored=False, structure_available=False, cif_path=None,
+                               evaluated=False, final_eligible=None, iptm_scope=None,
+                               iptm_source="not_assessed")
+                    if not row.get("error") and stage["stage"] == "first" and candidate.get("colabfold_error"):
+                        row["error"] = candidate["colabfold_error"]
+                    rows.append(row)
+                    continue
                 if row.get("structure_pruned"):
-                    candidate = candidates.get(row["candidate_id"], {})
+                    scored_first = _first_stage_has_score(candidate)
                     for metric in METRICS + ADDITIONAL_METRICS:
-                        row[metric] = candidate.get("colabfold_" + metric)
-                    row.update(structure_available=False, scored=True, score_stage="colabfold")
+                        row[metric] = candidate.get("colabfold_" + metric) if scored_first else None
+                    if candidate.get("colabfold_error"):
+                        row["error"] = candidate["colabfold_error"]
+                    row.update(structure_available=False, cif_path=None, scored=scored_first,
+                               score_stage="colabfold" if scored_first else None)
                     rows.append(row)
                     continue
                 structures = []
                 try:
-                    directory = self.artifact_path(row.get("pred_dir"))
+                    directory = self.artifact_path(row.get("pred_dir") or row.get("cif_path"))
                     if directory.is_dir():
                         structures = score_complex.prediction_structures(directory)
                     elif directory.is_file():
@@ -959,12 +1034,13 @@ class ResultReader:
                     observation = dict(row)
                     if sample:
                         observation["observation_id"] += ":model:" + structure_path.name
-                    # File names carry engine sample IDs; lexicographic position
-                    # is not an ID (model_10 sorts before model_2).
-                    match = re.search(r"(?:model_idx_|_model_)(\d+)$", structure_path.stem) if structure_path else None
-                    observation["model_index"] = int(match.group(1)) if match else sample
+                    # A traversal position is not a sample ID. Do not reopen
+                    # the stale manifest path after failed/ambiguous discovery.
+                    observation["model_index"] = (score_complex._sample_number(structure_path)
+                                                   if structure_path is not None else None)
                     observation.update({key: None for key in METRICS + ADDITIONAL_METRICS})
-                    observation.update(iptm_scope=None, iptm_source="not_assessed")
+                    observation.update(iptm_scope=None, iptm_source="not_assessed", cif_path=None,
+                                       structure_available=structure_path is not None)
                     if structure_path:
                         observation["cif_path"] = str(structure_path.relative_to(self.root))
                         try:
@@ -986,7 +1062,7 @@ class ResultReader:
                     # First-stage metrics describe only its representative
                     # model; additional models retain their own confidence.
                     first_path = candidate.get("colabfold_cif_path") if candidate else None
-                    if candidate and structure_path and first_path:
+                    if candidate and structure_path and first_path and _first_stage_has_score(candidate):
                         try:
                             if self.artifact_path(first_path) == structure_path.resolve():
                                 for metric in METRICS + ADDITIONAL_METRICS:
@@ -999,9 +1075,9 @@ class ResultReader:
                         except (ValueError, OSError):
                             pass
                     if candidate and observation["stage"] == "first" and candidate.get("colabfold_error"):
-                        observation.setdefault("error", candidate["colabfold_error"])
+                        observation["error"] = candidate["colabfold_error"]
                     final = scored.get(row["candidate_id"])
-                    if final and structure_path and final.get("cif_path"):
+                    if final and structure_path and final.get("cif_path") and observation["stage"] != "first":
                         try:
                             if self.artifact_path(final["cif_path"]) == structure_path.resolve():
                                 for metric in METRICS + ADDITIONAL_METRICS + ("composite_score",):
@@ -1025,8 +1101,12 @@ class ResultReader:
                 observation.update(self._observation_stage(row))
                 observation.update(self._row_conditions(row))
                 if observation["stage"] == "first":
+                    first_scored = _first_stage_has_score(row)
+                    observation["scored"] = first_scored
+                    if row.get("colabfold_error") and not observation.get("error"):
+                        observation["error"] = row["colabfold_error"]
                     for metric in METRICS + ADDITIONAL_METRICS:
-                        observation[metric] = row.get("colabfold_" + metric)
+                        observation[metric] = row.get("colabfold_" + metric) if first_scored else None
                 if row.get("cif_path"):
                     try:
                         confidence = score_complex.load_confidence(self._prediction_for_path(self.artifact_path(row["cif_path"])))
@@ -1107,7 +1187,10 @@ class ResultReader:
                 pae = path.parent / "scores_extra.npz" if idx == "0" else None
             prediction = PredictionFiles(path, scores_npz=path.parent / f"scores.model_idx_{idx}.npz",
                                          pae_npz=pae, source="chai1")
-        elif path.suffix.lower() == ".cif" or path.name.startswith("colabfold_model_"):
+        elif (path.suffix.lower() == ".cif" or path.name.startswith("colabfold_model_")
+              or (path.suffix.lower() == ".pdb" and re.search(r"_model_[0-9]+$", path.stem)
+                  and any((path.parent / name).is_file() for name in
+                          (f"confidence_{path.stem}.json", f"pae_{path.stem}.npz")))):
             prediction = PredictionFiles(path, confidence_json=path.parent / f"confidence_{path.stem}.json",
                                          pae_npz=path.parent / f"pae_{path.stem}.npz",
                                          source="opendde" if path.name.startswith("opendde_model_") else "colabfold" if path.name.startswith("colabfold_model_") else "boltz2")
@@ -1140,8 +1223,7 @@ class ResultReader:
             if not data or not isinstance(data.get("content"), str) or not data["content"]:
                 raise ValueError("저장된 복합체 구조가 손상되었습니다.")
             if data.get("pae") is not None:
-                from ..score_complex import validate_pae
-                import numpy as np
+                from ..score_complex import real_array, validate_pae
                 try:
                     pae = data["pae"]
                     labels = pae["labels"]
@@ -1158,7 +1240,7 @@ class ResultReader:
                                              for residue in chain["residues"]]
                         if not all(isinstance(label, str) for label in coordinate_labels) or labels != coordinate_labels:
                             raise ValueError("invalid_pae_coordinate_axis")
-                    validate_pae(np.asarray(pae["values"], dtype=float), len(labels))
+                    validate_pae(real_array(pae["values"], "PAE"), len(labels))
                 except (ValueError, TypeError, KeyError, OverflowError):
                     # A damaged error matrix cannot invalidate independently
                     # usable saved coordinates or silently remove their export.
@@ -1315,6 +1397,8 @@ class ResultReader:
             observation = next((obs for obs in self.observations(candidate_id)["rows"] if obs["observation_id"] == observation_id), None)
             if observation is None:
                 raise KeyError("관측이 없습니다.")
+            if observation.get("structure_pruned") or observation.get("structure_available") is False:
+                raise FileNotFoundError("이 모델의 구조가 없습니다.")
             row = {**row, **observation}
             # A failed/missing first-stage observation must not borrow the
             # candidate's successful final representative structure.
@@ -1669,7 +1753,8 @@ class ResultReader:
                     self.issues.append(f"{row['candidate_id']}: {exc}")
         observations = self.observations()
         for observation in observations["rows"]:
-            if self.config.get("run", {}).get("mode") == "complex" or observation.get("structure_pruned"):
+            if (self.config.get("run", {}).get("mode") == "complex" or observation.get("structure_pruned")
+                    or observation.get("structure_available") is False):
                 continue
             try:
                 structures.append(_pack_offline_pae(self.structure(observation["candidate_id"], observation["observation_id"]), pae_arrays))

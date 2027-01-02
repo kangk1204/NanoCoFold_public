@@ -248,7 +248,7 @@ def reference_comparison(structure, entries, reference, settings):
 
 
 def structure_data(pred, entries, cfg):
-    structure = pdb_io.load_structure(pred.cif)
+    structure = pdb_io.load_structure(pred.cif, strict=True)
     if pdb_io.chain_ids(structure) != [p["id"] for p in entries]:
         raise ValueError("예측 체인 순서와 입력 대응이 다릅니다.")
     for entry in entries:
@@ -256,29 +256,26 @@ def structure_data(pred, entries, cfg):
             raise ValueError("예측 서열과 입력 서열이 다릅니다.")
     context = scorer.prepare_scoring_context(pred, structure=structure)
     pae, confidence = context.pae, context.confidence
-    chai_pairs, chai_pair_reason = _chai_pair_scores(confidence, entries) if pred.source == "chai1" else ({}, None)
+    chain_ids = [entry["id"] for entry in entries]
     pairs = []
     for a,b in itertools.combinations(entries, 2):
         metrics = scorer.score_complex(pred.cif, a["id"], b["id"], [], cfg, pred=pred,
                                        label=a["id"]+"–"+b["id"], context=context)
-        pair_iptm = confidence.get("pair_chains_iptm", {})
-        ai, bi = str(ord(a["id"])-65), str(ord(b["id"])-65)
-        forward, reverse = pair_iptm.get(ai, {}).get(bi), pair_iptm.get(bi, {}).get(ai)
-        if pred.source == "chai1":
-            forward, reverse = chai_pairs.get((a["id"], b["id"])), chai_pairs.get((b["id"], a["id"]))
-        if pred.source == "opendde":
-            matrix = confidence.get("chain_pair_iptm")
-            forward = matrix[int(ai)][int(bi)] if matrix is not None else None
-            reverse = matrix[int(bi)][int(ai)] if matrix is not None else None
+        (forward, reverse), _ = scorer.directional_pair_iptm(
+            confidence, a["id"], b["id"], chain_ids, source=pred.source, verified_entry_order=True)
+        reason = None
+        if forward is None:
+            reason = confidence.get("chain_axis_unavailable") or "체인 쌍의 방향별 ipTM 값 또는 체인 대응을 확인할 수 없습니다."
         pairs.append({"chain_a": a["id"], "chain_b": b["id"], "iptm_a_to_b": forward,
                       "iptm_b_to_a": reverse, "n_clashes": metrics.get("n_target_clashes"),
                       "native_pair_iptm_source": "chai1.per_chain_pair_iptm" if pred.source == "chai1" else "opendde.chain_pair_iptm" if pred.source == "opendde" else "pair_chains_iptm",
                       "native_pair_iptm_axes": ["query_chain", "key_chain"] if pred.source == "chai1" else ["chain_a", "chain_b"] if pred.source == "opendde" else None,
-                      "native_pair_iptm_unavailable_reason": "OpenDDE chain_pair_iptm 미제공" if pred.source == "opendde" and matrix is None else chai_pair_reason,
+                      "native_pair_iptm_unavailable_reason": reason,
                       **{k: metrics.get(k) for k in ("ipsae", "interface_plddt", "interface_pae", "n_contacts",
                           "interface_assessment_status", "buried_sasa", "buried_sasa_status")}})
     primary = pair_summary(pairs, cfg_get(cfg, 'complex', {}))
     selected_target, selected_binder = primary['primary_pair']
+    contacts, clashes, pairs_5a = _interface_geometry(structure, entries, cfg)
     reference, structure = reference_comparison(structure, entries, cfg_get(cfg, "complex.reference_path"), cfg_get(cfg, "complex", {}))
     # Assign unique temporary numbers first to avoid collisions in PDBIO.
     for entry in entries:
@@ -297,14 +294,6 @@ def structure_data(pred, entries, cfg):
                     for r in pdb_io.iter_residues(chain)]
         native_labels.extend(r["label"] for r in residues)
         chains.append({"id": entry["id"], "name": entry["name"], "role": "target" if entry["id"] == selected_target else "binder" if entry["id"] == selected_binder else "context", "residues": residues})
-    contacts, clashes = [], []
-    from .platform.structure_review import closest_atoms
-    clash_cutoff = float(cfg_get(cfg, "score.clash_cutoff", 2.0))
-    for a,b in itertools.combinations(entries, 2):
-        for p in pdb_io.contact_pairs(pdb_io.get_chain(exported, a["id"]), pdb_io.get_chain(exported, b["id"]), cutoff=max(5.,clash_cutoff)):
-            item = {"a": p["a"], "b": p["b"], "distance": float(p["dist"])}
-            if p["dist"] <= 5:contacts.append(item)
-            if p["dist"] < clash_cutoff:clashes.append({**item,**closest_atoms(p),"cutoff":clash_cutoff,"kind":"protein_pair"})
     if reference.get("available"):
         ref_struct = pdb_io.load_structure(cfg["complex"]["reference_path"])
         native_ref = set()
@@ -313,7 +302,7 @@ def structure_data(pred, entries, cfg):
                 a_label, b_label = p["a"].split(":",1)[1], p["b"].split(":",1)[1]
                 if a_label in {str(n) for n in a["original_positions"]} and b_label in {str(n) for n in b["original_positions"]}:
                     native_ref.add((a["id"]+":"+a_label, b["id"]+":"+b_label))
-        recovered = native_ref & {(p["a"],p["b"]) for p in contacts}
+        recovered = native_ref & pairs_5a
         reference.update(reference_contacts_5A=len(native_ref), recovered_contacts_5A=len(recovered), fnat_5A=len(recovered)/len(native_ref) if native_ref else None)
     return to_native({"content": content, "format": "pdb", "chains": chains,
                       "target_chain": selected_target, "binder_chain": selected_binder, **primary,
@@ -323,23 +312,31 @@ def structure_data(pred, entries, cfg):
                       "engine_aggregate_score": confidence.get("aggregate_score"), "issues": [primary["primary_pair_warning"]] if primary["primary_pair_warning"] else []})
 
 
-def _chai_pair_scores(confidence, entries):
-    """Use native tensor axis receipts; absent/ambiguous mappings stay null."""
-    axis = confidence.get("chain_axis")
-    if not isinstance(axis, dict):
-        return {}, confidence.get("chain_axis_unavailable", "Chai native chain-axis receipt is absent")
-    ids = axis.get("chain_ids", [])
-    if len(ids) != len(entries) or len(set(ids)) != len(ids) or set(ids) != {entry["id"] for entry in entries}:
-        return {}, "Chai native chain axes do not match reviewed input chains"
-    try:
-        matrix = np.asarray(confidence["per_chain_pair_iptm"], dtype=float)
-        if matrix.ndim == 3 and matrix.shape[0] == 1:
-            matrix = matrix[0]
-        if matrix.shape != (len(ids), len(ids)) or not np.isfinite(matrix).all() or np.any(matrix < 0) or np.any(matrix > 1):
-            raise ValueError("Chai native pair matrix dimensions/values are invalid")
-        return {(a, b): float(matrix[i, j]) for i, a in enumerate(ids) for j, b in enumerate(ids) if i != j}, None
-    except (KeyError, ValueError, TypeError) as exc:
-        return {}, str(exc)
+def _interface_geometry(structure, entries, cfg):
+    """Measure before alignment and PDB rounding, with exported residue labels."""
+    from .platform.structure_review import closest_atoms
+
+    contact_cutoff = float(cfg_get(cfg, "score.contact_cutoff", 5.0))
+    clash_cutoff = float(cfg_get(cfg, "score.clash_cutoff", 2.0))
+    contacts, clashes, pairs_5a = [], [], set()
+    chains, labels = {}, {}
+    for entry in entries:
+        letter = entry["id"]
+        chains[letter] = pdb_io.get_chain(structure, letter)
+        for residue, n in zip(pdb_io.iter_residues(chains[letter]), entry["original_positions"], strict=True):
+            labels[pdb_io.residue_label(residue, letter)] = f"{letter}:{n}"
+    for ca, cb in itertools.combinations(chains.values(), 2):
+        for pair in pdb_io.contact_pairs(ca, cb, cutoff=max(5., contact_cutoff, clash_cutoff)):
+            d = float(pair["dist"])
+            a, b = labels[pair["a"]], labels[pair["b"]]
+            item = {"a": a, "b": b, "distance": d}
+            if d <= contact_cutoff:
+                contacts.append(item)
+            if d < clash_cutoff:
+                clashes.append({**item, **closest_atoms(pair), "cutoff": clash_cutoff, "kind": "protein_pair"})
+            if d <= 5.0:
+                pairs_5a.add((a, b))
+    return contacts, clashes, pairs_5a
 
 
 def _resume_error(root, reason):

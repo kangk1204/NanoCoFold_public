@@ -125,11 +125,22 @@ def rank_scope(record, selection):
     return ""
 
 
+# A genuinely blank legacy field carries no explicit failure. Text such as
+# "NA" is an actual status token, never an instruction to select the model.
+PREDICTION_SUCCESS = frozenset({"", "complete", "completed", "success", "ok"})
+FAILED_STATES = frozenset({"failed", "error", "interrupted", "canceled", "cancelled"})
+
+
+def prediction_incomplete(row):
+    """Distinguish a failed prediction from a downstream scoring error."""
+    status = row.get("prediction_status")
+    return bool(row.get("prediction_error") or
+                str(row.get("status", "")).strip().lower() in FAILED_STATES or
+                (status is not None and str(status).strip().lower() not in PREDICTION_SUCCESS))
+
+
 def recorded_failure(row):
-    return bool(row.get("error") or row.get("prediction_error") or
-                any(str(row.get(key, "")).strip().lower() in
-                    {"failed", "error", "interrupted", "canceled", "cancelled"}
-                    for key in ("prediction_status", "status")))
+    return bool(row.get("error") or prediction_incomplete(row))
 
 
 def check_model_ledger(data, *, allow_anonymous=False):

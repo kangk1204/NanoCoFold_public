@@ -191,14 +191,15 @@ def input_job(chains, seed, chain_msas=None):
 
 def normalize_outputs(native, output, chains, samples):
     """Require exact sequences and explicit atom→token→chain PAE mapping."""
-    from .score_complex import validate_pae
+    from .score_complex import real_array, validate_pae
     expected = {f"nanocofold_sample_{i}.cif" for i in range(samples)}
     if {p.name for p in native.glob("*.cif")} != expected:
         raise ValueError("OpenDDE 요청 모델 수와 실제 CIF 출력이 다릅니다.")
     output.mkdir(parents=True, exist_ok=True)
     for index in range(samples):
         source = native / f"nanocofold_sample_{index}.cif"
-        structure = pdb_io.load_structure(source)
+        structure = pdb_io.load_structure(source, strict=True)
+        pdb_io.validate_percent_confidence(structure)
         if pdb_io.chain_ids(structure) != list(chains):
             raise ValueError("OpenDDE 출력 체인과 검토 입력 순서가 다릅니다.")
         for letter, sequence in chains.items():
@@ -206,20 +207,18 @@ def normalize_outputs(native, output, chains, samples):
             residues = list(pdb_io.iter_residues(chain))
             if pdb_io.chain_sequence(chain) != sequence or any("CA" not in residue for residue in residues):
                 raise ValueError("OpenDDE 출력 서열/Cα와 검토 입력이 다릅니다.")
-        if any(not np.isfinite(atom.coord).all() or not 0 <= atom.bfactor <= 100 for atom in structure.get_atoms()):
-            raise ValueError("OpenDDE 좌표 또는 atom pLDDT 값이 잘못되었습니다.")
         full = json.loads((native / f"nanocofold_full_data_sample_{index}.json").read_text())
         summary = native / f"nanocofold_summary_confidence_sample_{index}.json"
         confidence = json.loads(summary.read_text())
         if not isinstance(full, dict) or not isinstance(confidence, dict):
             raise ValueError("OpenDDE confidence 출력은 객체여야 합니다.")
-        matrix = np.asarray(full["token_pair_pae"], dtype=float)
+        matrix = real_array(full["token_pair_pae"], "token_pair_pae")
         validate_pae(matrix)
-        raw_tokens = np.asarray(full["atom_to_token_idx"])
-        asym = np.asarray(full["token_asym_id"])
+        raw_tokens = real_array(full["atom_to_token_idx"], "atom_to_token_idx")
+        asym = real_array(full["token_asym_id"], "token_asym_id")
         ccd = MMCIF2Dict(str(source))
         letters, numbers, names = [ccd[k] for k in ("_atom_site.label_asym_id", "_atom_site.label_seq_id", "_atom_site.label_atom_id")]
-        plddt = np.asarray(full["atom_plddt"], dtype=float)
+        plddt = real_array(full["atom_plddt"], "atom_plddt")
         bfactor = np.asarray(ccd["_atom_site.B_iso_or_equiv"], dtype=float)
         # Full JSON rounds probabilities to two decimals; CIF keeps the
         # original score on a 0–100 scale. Permit only that rounding error.
@@ -254,7 +253,7 @@ def normalize_outputs(native, output, chains, samples):
             if type(confidence.get(key)) not in (int, float) or not np.isfinite(confidence[key]) or not 0 <= confidence[key] <= 1:
                 raise ValueError("OpenDDE native confidence 범위 오류")
         if "chain_pair_iptm" in confidence:
-            pairs = np.asarray(confidence["chain_pair_iptm"], dtype=float)
+            pairs = real_array(confidence["chain_pair_iptm"], "chain_pair_iptm")
             if pairs.shape != (len(chains), len(chains)) or not np.isfinite(pairs).all() or np.any(pairs < 0) or np.any(pairs > 1):
                 raise ValueError("OpenDDE chain_pair_iptm 체인 대응/범위 오류")
         confidence.update(engine="opendde", experimental=True, native_summary_source=summary.name,

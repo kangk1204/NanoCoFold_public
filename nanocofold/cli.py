@@ -17,7 +17,8 @@ from . import __version__
 from .console_progress import ConsoleProgress, activity, batch_detail, elapsed_text
 
 import pandas as pd
-from .utils.candidate_tables import read_candidates, check_keys, check_response_ids, prediction_outcomes
+from .utils.candidate_tables import (read_candidates, check_keys, check_response_ids, model_number,
+                                     prediction_failure, prediction_outcomes)
 import numpy as np
 
 from . import design_rfantibody, developability, handoff, mature, provenance, rank_select, report, screen, target_prep
@@ -1160,9 +1161,9 @@ def _score_candidates(cfg: dict, pred_frame: pd.DataFrame, target: dict, id_colu
     for candidate_number, (_, row) in enumerate(pred_frame.iterrows(), start=1):
         candidate_id = str(row[id_column])
         with activity(f"후보 {candidate_number}/{len(pred_frame)} 점수 계산 중 · {candidate_id}"):
-            if str(row.get("prediction_status")) == "failed":
-                reason = row.get("prediction_error")
-                rows.append({id_column: candidate_id, "error": str(reason) if pd.notna(reason) and str(reason).strip() else "예측 엔진 실패"})
+            failure = prediction_failure(row)
+            if failure is not None:
+                rows.append({id_column: candidate_id, "error": failure})
                 continue
             target_chain = str(row.get("target_chain", "A"))
             binder_chain = str(row.get("binder_chain", "B"))
@@ -1175,9 +1176,7 @@ def _score_candidates(cfg: dict, pred_frame: pd.DataFrame, target: dict, id_colu
                     raw_model_index = row.get("model_index")
                     model_index = None
                     if raw_model_index is not None and not pd.isna(raw_model_index):
-                        if isinstance(raw_model_index, bool) or float(raw_model_index) != int(raw_model_index) or int(raw_model_index) < 0:
-                            raise ValueError("모델 번호는 0 이상의 정수여야 합니다.")
-                        model_index = int(raw_model_index)
+                        model_index = model_number(raw_model_index)
                     pred = scorer.find_prediction_files(pred_dir, model_index=model_index)
                 else:
                     matches = sorted(pred_dir.parent.glob(f"{candidate_id}*.pdb")) if pred_dir.parent.exists() else []
@@ -1269,6 +1268,14 @@ def _validate_candidate_prediction_sequences(
     if target_chain == binder_chain:
         raise ValueError("예측 타깃 체인과 바인더 체인은 서로 달라야 합니다.")
     structure = pdb_io.load_structure(prediction_path)
+    # Adapters emit A (target), auxiliary chains, then the binder. A
+    # rescored manifest can bypass their cache validation entirely.
+    engine = str(row.get("engine", row.get("predictor_engine", "")))
+    if engine in {"boltz2", "chai1", "colabfold", "opendde"} and target_chain == "A":
+        observed = [chain.id for chain in next(structure.get_models()) if any(pdb_io.iter_residues(chain))]
+        canonical = [chr(65+i) for i in range(len(observed))]
+        if set(observed) == set(canonical) and observed != canonical:
+            raise ValueError("예측 체인 순서와 입력 대응이 다릅니다.")
     binder_sequence = pdb_io.chain_sequence(pdb_io.get_chain(structure, binder_chain))
     # Preliminary engine-only frames have no candidate sequence column. Their
     # exact inputs are validated by the predictor wrapper; final candidate rows

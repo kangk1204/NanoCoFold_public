@@ -640,12 +640,73 @@ class ResultCatalog:
                                ((key,) for key in old))
         connection.execute("UPDATE results SET vhh_index=1,target_name=? WHERE id=?", (target_name,identifier))
 
+    @staticmethod
+    def _failed_counts(reader, rows, hashes):
+        """Check attempts separately from the final score, before taking the DB write lock."""
+        from ..result_schema import recorded_failure
+        from .results import _assessed
+
+        failed = sum(recorded_failure(row) for row in rows)
+        registered = {p for p in hashes if Path(p).name == "predictions.csv"}
+        if not registered and not failed:
+            return None
+        manifests, state = reader._prediction_manifests()
+        if state == "invalid":
+            raise ValueError("Cannot verify the saved prediction history")
+        current = {p.relative_to(reader.root).as_posix() for p in manifests}
+        if not registered.issubset(current):
+            raise ValueError("A registered prediction manifest is no longer current")
+        candidates = {row["candidate_id"]: row for row in rows}
+        failed_attempt = False
+        for path in manifests:
+            key = path.relative_to(reader.root).as_posix()
+            attempts = reader._read_observation_manifest(path, candidates)
+            # Empty manifests had no observation to register in older versions.
+            if key not in registered and not attempts:
+                continue
+            if provenance.file_digest(path) != hashes.get(key):
+                raise ValueError("Saved prediction manifest changed")
+            if any(bad for _, bad in attempts):
+                failed_attempt = True
+        if not failed and not failed_attempt:
+            return None
+
+        # Do not infer model counts from the number of failed candidates.
+        # A valid score may coexist with several unsuccessful attempts.
+        observations = reader.observations()["rows"]
+        structures = [item for item in observations
+                      if item.get("structure_available") is True or item.get("cif_path")]
+        for key in {item.get("cif_path") for item in structures}:
+            if key not in hashes or provenance.file_digest(contained(reader.root, key, exists=True)) != hashes[key]:
+                raise ValueError("Saved observation file changed")
+        return ({"model_count": len(structures), "observation_count": len(observations),
+                 "failed_model_count": failed,
+                 "evaluated_model_count": sum(_assessed(row) for row in rows),
+                 "eligible_model_count": sum(_assessed(row) and row.get("final_eligible") is True
+                                             for row in rows)}, reader.issues)
+
+    @staticmethod
+    def _refresh_failed_counts(connection, result, refresh):
+        counts, issues = refresh
+        data = json.loads(result["payload"])
+        data.setdefault("previous_candidate_counts", {key: data.get(key) for key in counts})
+        data.update(counts, complete=False, can_reuse=False)
+        data["issues"] = list(dict.fromkeys([*data.get("issues", []), *issues]))
+        if data.get("status") == "complete":
+            data["status"] = "partial_failure"
+        connection.execute(
+            "UPDATE results SET model_count=?,evaluated_model_count=?,eligible_model_count=?,"
+            "status=?,can_reuse=0,payload=? WHERE id=?",
+            (counts["model_count"], counts["evaluated_model_count"], counts["eligible_model_count"],
+             data["status"], _json(data), result["id"]))
+
     def backfill_vhh(self, limit=8):
-        """Index older registrations without rewriting their results, timestamps or artifacts."""
+        """Refresh derived indexes without rewriting run files, timestamps or receipts."""
         with self.connect() as connection:
             batch = connection.execute("SELECT id,updated,mode,payload FROM results WHERE vhh_index!=1 AND vhh_index=0 ORDER BY id LIMIT ?", (limit,)).fetchall()
         for result in batch:
             rows, target_name = [], None
+            refresh = None
             try:
                 if result["mode"] in {"mature", "design", "screen"}:
                     root = contained(self.workspace, json.loads(result["payload"])["run_root"], exists=True)
@@ -661,6 +722,8 @@ class ResultCatalog:
                                 raise ValueError("Saved candidate table changed")
                     target_name = cfg_get(reader.config,"target.name") or cfg_get(reader.config,"input_review.target_name")
                     rows = reader.all_rows()
+                    if not reader.retained:
+                        refresh = self._failed_counts(reader, rows, hashes)
                     if reader.issues and not rows:
                         raise ValueError("Saved candidate table unavailable")
                 available = True
@@ -672,7 +735,9 @@ class ResultCatalog:
                 if not current or current["updated"] != result["updated"] or current["vhh_index"] != 0:
                     continue
                 if available:
-                    self._index_vhh(connection, result["id"], rows,target_name)
+                    if refresh is not None:
+                        self._refresh_failed_counts(connection, result, refresh)
+                    self._index_vhh(connection, result["id"], rows, target_name)
                 else:
                     connection.execute("UPDATE results SET vhh_index=-1 WHERE id=?", (result["id"],))
         return len(batch)

@@ -1,6 +1,7 @@
 """Durable queue and detached CLI workers. GPU slots and run locks span servers."""
 from __future__ import annotations
 
+import codecs
 import contextlib
 import json
 import os
@@ -1022,22 +1023,26 @@ class JobManager:
     def logs(self, identifier: str, offset: int = 0) -> dict:
         job = self.store.get(identifier)
         path = Path(job["log_path"])
+        # The worker commits the outcome before indexing results and flushing
+        # its final log line. Check the writer before taking the read snapshot.
+        closed = job["state"] in TERMINAL and not self._live_attempt_processes(job)
         offset = max(0, offset)
         if path.exists():
             with path.open("rb") as handle:
-                size = path.stat().st_size
-                offset = min(offset, size)
+                offset = min(offset, os.fstat(handle.fileno()).st_size)
                 handle.seek(offset)
                 data = handle.read(256 * 1024)
-            try:
-                text = data.decode("utf-8")
-            except UnicodeDecodeError as exc:
-                if len(data) == 256 * 1024 and exc.end == len(data) and exc.start >= len(data) - 4:
-                    data = data[:exc.start]  # Finish this character on the next polling request.
-                text = data.decode("utf-8", errors="replace")
+                final = closed and handle.tell() >= os.fstat(handle.fileno()).st_size
+            # Only advance over whole characters while more bytes can arrive.
+            # A malformed byte earlier in the chunk must not consume a valid
+            # split character at the end. At true EOF, consume truncated bytes.
+            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+            text = decoder.decode(data, final=final)
+            pending, _ = decoder.getstate()
+            next_offset = offset + len(data) - len(pending)
         else:
-            data, text = b"", ""
-        return {"offset": offset, "next_offset": offset + len(data), "text": text, "done": job["state"] in TERMINAL}
+            text, next_offset, final = "", offset, closed
+        return {"offset": offset, "next_offset": next_offset, "text": text, "done": final}
 
     def _spawn(self, job: dict) -> bool:
         try:

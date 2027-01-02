@@ -8,6 +8,7 @@ import numpy as np
 from Bio.Data.IUPACData import atom_weights
 from Bio.PDB import MMCIFParser, PDBIO, PDBParser, Select, Structure
 from Bio.PDB.Chain import Chain
+from Bio.PDB.PDBExceptions import PDBConstructionException
 from Bio.PDB.Residue import Residue
 
 from .seq import AA3TO1
@@ -37,7 +38,7 @@ GEOMETRY_METHODS = {
 _PARSERS = {".pdb": PDBParser, ".ent": PDBParser, ".cif": MMCIFParser, ".mmcif": MMCIFParser}
 
 
-def load_structure(path: str | Path) -> Structure:
+def load_structure(path: str | Path, *, strict: bool = False) -> Structure:
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix == ".gz":
@@ -45,11 +46,31 @@ def load_structure(path: str | Path) -> Structure:
     parser_cls = _PARSERS.get(suffix)
     if parser_cls is None:
         raise ValueError(f"지원하지 않는 구조 형식: {path} (pdb/cif 지원)")
-    parser = parser_cls(QUIET=True)
-    if path.suffix.lower() == ".gz":
-        with gzip.open(path, "rt", encoding="utf-8") as handle:
-            return parser.get_structure(path.stem, handle)
-    return parser.get_structure(path.stem, str(path))
+    parser = parser_cls(QUIET=True, PERMISSIVE=False) if strict and parser_cls is PDBParser else parser_cls(QUIET=True)
+    try:
+        if path.suffix.lower() == ".gz":
+            with gzip.open(path, "rt", encoding="utf-8") as handle:
+                structure = parser.get_structure(path.stem, handle)
+        else:
+            structure = parser.get_structure(path.stem, str(path))
+    except PDBConstructionException as exc:
+        if not strict:
+            raise
+        raise ValueError(f"예측 구조의 원자 또는 잔기 기록이 올바르지 않습니다. {exc}") from exc
+    if strict:
+        validate_prediction_atoms(structure)
+    return structure
+
+
+def validate_prediction_atoms(structure):
+    # Missing optional confidence does not invalidate independent geometry.
+    if any(not np.isfinite(atom.coord).all() for atom in structure.get_atoms()):
+        raise ValueError("예측 구조의 원자 좌표에 유한하지 않은 값이 있습니다.")
+
+
+def validate_percent_confidence(structure):
+    if any(not 0 <= atom.bfactor <= 100 for atom in structure.get_atoms()):
+        raise ValueError("예측 구조의 원자 pLDDT가 0–100 범위를 벗어났습니다.")
 
 
 def get_chain(structure: Structure, chain_id: str) -> Chain:
@@ -308,8 +329,12 @@ def parse_plddt(structure: Structure, normalize: bool = True) -> dict[str, float
         break
     out: dict[str, float] = {}
     for label, values in raw.items():
-        mean = float(np.mean(values))
-        out[label] = mean
+        # A corrupt atom must not cancel against a valid one in a predicted
+        # residue. Experimental temperature factors have a separate contract.
+        if normalize and any(not 0 <= v <= 100 for v in values):
+            out[label] = float("nan")
+        else:
+            out[label] = float(np.mean(values))
     if normalize and out and all(np.isfinite(v) for v in out.values()) and max(out.values()) <= 1.0:
         out = {key: value * 100.0 for key, value in out.items()}
     return out

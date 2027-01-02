@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import io
-import csv
 import json
 import re
 from itertools import combinations
@@ -83,57 +82,97 @@ def _numbered_cdr_ranges(entry, sequence):
     return {name: ranges[name] for name in names}
 
 
+def _recorded_ranges(bounds, length):
+    """One malformed interval makes the whole saved annotation ambiguous."""
+    names = ("CDR1", "CDR2", "CDR3")
+    if not isinstance(bounds, dict) or not bounds or not set(bounds).issubset(names):
+        return {}
+    previous = 0
+    for name in names:
+        if name not in bounds:
+            continue
+        pair = bounds[name]
+        if (not isinstance(pair, (list, tuple)) or len(pair) != 2
+                or any(type(v) is not int for v in pair)
+                or not previous < pair[0] <= pair[1] <= length):
+            return {}
+        previous = pair[1]
+    return bounds
+
+
+def _parent_matches(reader, identifiers, sequence, ranges):
+    """Only display parent intervals for the original or a documented child."""
+    parent = reader.state.get("phases", {}).get("mature", {})
+    if not isinstance(parent, dict) or reader.config.get("run", {}).get("mode") != "mature":
+        return False
+    wt = parent.get("wt_sequence")
+    if not isinstance(wt, str) or len(wt) != len(sequence):
+        return False
+    if not ranges or ranges != _recorded_ranges(parent.get("cdr_ranges"), len(wt)):
+        return False
+    if sequence == wt:
+        return True
+    if any(a != b and not any(lo <= i <= hi for lo, hi in ranges.values())
+           for i, (a, b) in enumerate(zip(wt, sequence), 1)):
+        return False
+    selected = reader._csv("02_mature/prefiltered_candidates.csv")
+    matches = [item.get("sequence") for item in selected if item.get("variant_id") in identifiers]
+    return matches == [sequence]
+
+
 def _saved_cdr_ranges(reader, row, sequence):
-    identifiers = [row.get("candidate_id"), row.get("source_sequence_id")]
+    identifiers = tuple(dict.fromkeys(value for value in (row.get("candidate_id"), row.get("source_sequence_id"))
+                                      if isinstance(value, str) and value))
+    details = row.get("cdr_details")
+    if isinstance(details, dict) and str(details.get("configured_source")).strip().lower() == "config":
+        # Older logs can survive a change to manual settings. Only use the
+        # ranges recorded for this run, never the current config as evidence.
+        ranges = _recorded_ranges(details.get("recorded_ranges"), len(sequence))
+        if _parent_matches(reader, identifiers, sequence, ranges):
+            return ranges, "saved_user_defined_ranges", None
+        return {}, "unavailable", None
     for name in ("04_developability/anarci_batch.log", "02_mature/anarci.log"):
         log = reader._path(name)
         if not log.is_file():
             continue
-        for line in reversed(log.read_text(errors="replace").splitlines()):
-            try:
-                payload = json.loads(line)
-            except ValueError:
+        lines = [line.strip() for line in log.read_text(errors="replace").splitlines()]
+        # Raw JSON predates exit trailers. A failure or a second result in one
+        # invocation cannot prove which annotation belongs to the current run.
+        if any(line.startswith(("# TIMEOUT", "# DRY-RUN")) or
+               (line.startswith("# exit=") and line.split()[1] != "exit=0") for line in lines):
+            continue
+        records = [line for line in lines if line.startswith("{")]
+        if len(records) != 1:
+            continue
+        try:
+            payload = json.loads(records[0])
+        except ValueError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        entries = payload.get("results", {})
+        if isinstance(entries, dict):
+            for identifier in identifiers:
+                ranges = _numbered_cdr_ranges(entries.get(identifier), sequence)
+                if ranges:
+                    return ranges, "saved_anarci_numbering", name
+        if name != "02_mature/anarci.log":
+            continue
+        parent = reader.state.get("phases", {}).get("mature", {})
+        if not isinstance(parent, dict):
+            continue
+        ranges = _numbered_cdr_ranges(payload, sequence)
+        if ranges:
+            if "cdr_ranges" in parent and ranges != _recorded_ranges(parent["cdr_ranges"], len(sequence)):
                 continue
-            if not isinstance(payload, dict):
-                continue
-            entries = payload.get("results", {})
-            if isinstance(entries, dict):
-                for identifier in identifiers:
-                    ranges = _numbered_cdr_ranges(entries.get(identifier), sequence)
-                    if ranges:
-                        return ranges, "saved_anarci_numbering", name
-            if name != "02_mature/anarci.log":
-                continue
-            ranges = _numbered_cdr_ranges(payload, sequence)
-            if ranges:
-                return ranges, "saved_anarci_numbering", name
-            # Mature libraries substitute residues in the parent's recorded CDRs.
-            # This maps those intervals; it never claims fresh mutant numbering.
-            parent = reader.state.get("phases", {}).get("mature", {})
-            if not isinstance(parent, dict) or reader.config.get("run", {}).get("mode") != "mature":
-                continue
-            wt = parent.get("wt_sequence")
-            if not isinstance(wt, str) or len(wt) != len(sequence):
-                continue
+            return ranges, "saved_anarci_numbering", name
+        # For substitutions show only the original intervals, never inferred
+        # numbering of the child.
+        wt = parent.get("wt_sequence")
+        if isinstance(wt, str) and len(wt) == len(sequence):
             ranges = _numbered_cdr_ranges(payload, wt)
-            if not ranges or ranges != parent.get("cdr_ranges"):
-                continue
-            positions = set()
-            for bounds in ranges.values():
-                if (not isinstance(bounds, (list, tuple)) or len(bounds) != 2
-                        or any(type(v) is not int for v in bounds)
-                        or not 1 <= bounds[0] <= bounds[1] <= len(wt)):
-                    break
-                positions.update(range(bounds[0], bounds[1] + 1))
-            else:
-                if any(a != b and i not in positions for i, (a, b) in enumerate(zip(wt, sequence), 1)):
-                    continue
-                selected = reader._path("02_mature/prefiltered_candidates.csv")
-                if selected.is_file():
-                    with selected.open(encoding="utf-8-sig", newline="") as handle:
-                        if any(item.get("variant_id") in identifiers and item.get("sequence") == sequence
-                               for item in csv.DictReader(handle)):
-                            return ranges, "saved_parent_cdr_substitution_ranges", name
+            if _parent_matches(reader, identifiers, sequence, ranges):
+                return ranges, "saved_parent_cdr_substitution_ranges", name
     return {}, "unavailable", None
 
 
@@ -142,9 +181,6 @@ def cdr_annotations(reader, row, binder):
     if sequence != row.get("sequence"):
         return {"ranges": {}, "source": "unavailable", "note": "후보 서열과 구조의 VHH 서열이 달라 CDR 위치를 표시하지 않습니다."}
     ranges, source, source_path = _saved_cdr_ranges(reader, row, sequence)
-    details = row.get("cdr_details") or {}
-    if not ranges and details.get("configured_source") == "config" and details.get("recorded_ranges"):
-        ranges, source = details["recorded_ranges"], "saved_user_defined_ranges"
     residues = list(pdb_io.iter_residues(binder))
     result = {}
     for name, bounds in ranges.items():

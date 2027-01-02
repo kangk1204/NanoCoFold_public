@@ -46,16 +46,26 @@ def initialize(db):
         ):
             db.execute("ALTER TABLE vhh_entries ADD COLUMN " + key)
         db.execute("UPDATE results SET vhh_index=0")
+    # Old materializations can label an interrupted prediction as eligible.
+    # Schedule the existing bounded, hash-checked indexer once. No filesystem
+    # walks at startup, and never turn unavailable (-1) entries back on.
+    db.execute("CREATE TABLE IF NOT EXISTS catalog_migrations (name TEXT PRIMARY KEY)")
+    if db.execute("INSERT OR IGNORE INTO catalog_migrations(name) VALUES (?)",
+                  ("candidate_prediction_status_v1",)).rowcount:
+        db.execute("UPDATE results SET vhh_index=0 WHERE vhh_index=1 AND mode IN ('screen','design','mature')")
     db.execute("CREATE INDEX IF NOT EXISTS vhh_engine_decision ON vhh_entries(engine,decision,selection_rank)")
     db.execute("CREATE INDEX IF NOT EXISTS vhh_decision ON vhh_entries(decision,result_id)")
 
 
 def metrics(row):
     from ..developability import review_only_hold
+    from ..result_schema import recorded_failure
+
+    failed = recorded_failure(row)
 
     if row.get("is_parent_control") or row.get("source_sequence_id") == "WT" or row["candidate_id"] == "WT":
         decision = "control"
-    elif row.get("error") or row.get("prediction_error") or row.get("prediction_status") == "failed":
+    elif failed:
         decision = "failed"
     elif not row.get("evaluated"):
         decision = "unassessed"
@@ -67,9 +77,9 @@ def metrics(row):
         decision = "ineligible"
     else:
         decision = "unassessed"
-    rank = row.get("selection_rank") if row.get("selected") else None
+    rank = row.get("selection_rank") if row.get("selected") and not failed else None
     numbers = [
-        v if type(v) in (int, float) and math.isfinite(v) else None
+        v if not failed and type(v) in (int, float) and math.isfinite(v) else None
         for v in (row.get(k) for k in ("ipsae", "iptm", "interface_pae"))
     ]
     return (

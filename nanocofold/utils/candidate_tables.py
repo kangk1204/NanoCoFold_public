@@ -1,18 +1,47 @@
 """Read machine tables without interpreting sample names as numbers or NA tokens."""
 import csv
+from decimal import Decimal, InvalidOperation
+import re
 import io
 import os
 
 import pandas as pd
 
+from ..result_schema import PREDICTION_SUCCESS
+
+
+def model_number(value):
+    """Parse the literal token first. Do not round through a binary float."""
+    text = str(value).strip()
+    if re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", text):
+        try:
+            number = Decimal(text)
+            if 0 <= number <= 2**63 - 1 and number == number.to_integral_value():
+                return int(number)
+        except InvalidOperation:
+            pass
+    raise ValueError("모델 번호는 0 이상의 정수여야 합니다.")
+
 
 def read_candidates(path, *extra):
     names = ("design_id", "variant_id", "source_sequence_id", "case_id", "parent_id",
              "candidate_id", "sequence", "cdr3_sequence", "target_chain", "binder_chain",
-             "pred_dir", "prediction_error", "error", "initial_design_id", "source", "parent_engine",
-             "library_strategy", "label", "cdr3", "mutation", "mutation_positions", *extra)
+             "pred_dir", "prediction_status", "prediction_error", "error", "initial_design_id", "source", "parent_engine",
+             "library_strategy", "model_index", "label", "cdr3", "mutation", "mutation_positions", *extra)
     # dtype=str alone still merges "NA" and "NULL" into a single null join key.
-    return read_checked_csv(path, literal_columns=names)
+    frame = read_checked_csv(path, literal_columns=names)
+    if "model_index" in frame:
+        indices = []
+        for raw in frame["model_index"]:
+            try:
+                indices.append(model_number(raw))
+            except ValueError:
+                # Keep invalid tokens for per-candidate error reporting. Only an
+                # actual blank field is eligible for the default sample.
+                indices.append(raw)
+        dtype = "int64" if all(isinstance(i, int) for i in indices) else object
+        frame["model_index"] = pd.Series(indices, index=frame.index, dtype=dtype)
+    return frame
 
 
 def read_checked_csv(path, *, literal_columns=(), **options):
@@ -102,9 +131,31 @@ def check_response_ids(request, response, key, *, allow_partial=False):
         raise ValueError(f"요청·응답 ID 불일치 (누락 {len(wanted - seen)}건, 요청 외 {len(seen - wanted)}건)")
 
 
+def prediction_failure(row):
+    """Resolve both native error spellings and explicit non-success states."""
+    for key in ("prediction_error", "error"):
+        value = row.get(key)
+        if pd.notna(value) and str(value).strip():
+            return str(value)
+    status = row.get("prediction_status")
+    if pd.notna(status) and str(status).strip().lower() not in PREDICTION_SUCCESS:
+        return f"예측이 완료되지 않았습니다 ({status})."
+    return None
+
+
 def prediction_outcomes(frame):
     """Retain the adapter's failure even if a partial output path exists."""
     result = frame.copy()
+    if "prediction_status" in frame:
+        status = frame["prediction_status"].fillna("").astype(str).str.strip().str.lower()
+        bad = ~status.isin(PREDICTION_SUCCESS)
+        if bad.any():
+            result["prediction_status"] = result["prediction_status"].astype(object)
+            result.loc[bad, "prediction_status"] = "failed"
+            if "prediction_error" not in result:
+                result["prediction_error"] = pd.Series(index=frame.index, dtype=object)
+            result["prediction_error"] = result["prediction_error"].astype(object)
+            result.loc[bad, "prediction_error"] = [prediction_failure(r) for r in frame.loc[bad].to_dict("records")]
     for key in ("prediction_error", "error"):
         if key not in frame:
             continue

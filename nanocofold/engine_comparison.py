@@ -18,6 +18,7 @@ from . import provenance
 from .config import cfg_get, cfg_seed, dump_resolved, resolve_path
 from .utils import seq, shell
 from .utils.atomic import write_csv
+from .utils.candidate_tables import prediction_failure
 from .utils.predictions import record_manifest, discard_manifest
 
 LEGACY_ENGINES = ("colabfold", "boltz2", "chai1")
@@ -396,7 +397,11 @@ def run(cfg, run_dir, state, target, candidates, cdr_ranges=None, *, predict, fi
                      "design_origin": source.get("design_engine", source.get("design_origin", source.get("source", "submitted"))),
                      "predictor_engine": engine, "engine": engine, "comparison": True,
                      "is_parent_control": source_id == "WT" or source.get("is_parent_control", False)}
-            query.pop("pred_dir", None)
+            # A fresh comparison must not inherit artifacts, sample IDs or a
+            # failure from the earlier prediction that supplied this candidate.
+            for field in ("pred_dir", "cif_path", "model_index", "error", "prediction_error",
+                          "prediction_status", "target_chain", "binder_chain", "final_evaluated"):
+                query.pop(field, None)
             target_for_engine = copy.deepcopy(target)
             chains, _, binder = complex_chain_records(target, source[sequence_column])
             if alignments:
@@ -425,12 +430,20 @@ def run(cfg, run_dir, state, target, candidates, cdr_ranges=None, *, predict, fi
                     receipt_dir.mkdir(exist_ok=True)
                     local_manifest.replace(receipt_dir / (identifier + ".csv"))
                     discard_manifest(local_manifest)
-                reported_error = prediction.pop("error", None)
+                reported_error = prediction_failure(prediction)
+                if reported_error is not None:
+                    raise RuntimeError(reported_error)
+                for field in (id_column, sequence_column, "source_sequence_id", "parent_id"):
+                    if field in prediction and prediction[field] != query[field]:
+                        raise ValueError(f"예측 응답과 요청의 {field} 값이 다릅니다.")
+                is_mock = bool(cfg_get(cfg, "run.mock", False))
+                for field in ("engine", "predictor_engine"):
+                    reported = prediction.get(field, engine)
+                    if reported != engine and not (is_mock and reported == "mock"):
+                        raise ValueError(f"요청 엔진과 예측 응답의 {field} 값이 다릅니다.")
+                prediction.pop("error", None)
                 row = {**query, **prediction, "engine": engine, "predictor_engine": engine,
-                       "mock": bool(cfg_get(cfg, "run.mock", False)),
-                       "prediction_status": "failed" if pd.notna(reported_error) else "complete"}
-                if pd.notna(reported_error):
-                    row["prediction_error"] = str(reported_error)
+                       "mock": is_mock, "prediction_status": "complete"}
             except (shell.ExecutionCancelled, KeyboardInterrupt, TimeoutError, subprocess.TimeoutExpired):
                 snapshot["status"] = "interrupted"
                 _save(root / "comparison_status.json", snapshot)

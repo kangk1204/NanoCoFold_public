@@ -13,6 +13,8 @@ import hashlib
 import inspect
 import json
 import os
+import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -59,6 +61,8 @@ def save_extra_scores(out_dir: Path, pae: np.ndarray, plddt: np.ndarray,
             array = array[None]
         if array.ndim != unbatched_dimensions + 1 or array.shape[0] != sample_count:
             raise ValueError(f"Chai {name} sample dimension differs from requested count {sample_count}: {array.shape}")
+        if array.dtype.kind not in "iuf" or not array.size:
+            raise ValueError(f"Chai {name} must contain real numeric values")
         if not np.isfinite(array).all():
             raise ValueError(f"Chai {name} contains non-finite values")
         if name in {"pae", "pde"} and (array.shape[-1] != array.shape[-2] or np.any(array < 0)):
@@ -66,14 +70,36 @@ def save_extra_scores(out_dir: Path, pae: np.ndarray, plddt: np.ndarray,
         normalized[name] = array
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    written = []
-    for index in range(sample_count):
-        payload = {name: array[index] for name, array in normalized.items()}
-        path = out_dir / f"scores_extra_idx_{index}.npz"
-        np.savez(path, **payload)
-        written.append(path)
-        if index == 0:
-            np.savez(out_dir / "scores_extra.npz", **payload)
+    written = [out_dir / f"scores_extra_idx_{i}.npz" for i in range(sample_count)]
+    destinations = [*written, out_dir / "scores_extra.npz"]
+    # This script also runs standalone in an engine environment. Stage the
+    # entire group before publishing any sample or its legacy sample-0 alias.
+    with tempfile.TemporaryDirectory(dir=out_dir, prefix=".extra-") as name:
+        stage = Path(name)
+        for i, path in enumerate(written):
+            with (stage / path.name).open("xb") as handle:
+                np.savez(handle, **{key: array[i] for key, array in normalized.items()})
+                handle.flush()
+                os.fsync(handle.fileno())
+        shutil.copyfile(stage / written[0].name, stage / destinations[-1].name)
+        for path in destinations:
+            if path.is_symlink():
+                raise OSError("Chai score destination cannot be a symbolic link")
+            if path.exists():
+                os.link(path, stage / ("previous-" + path.name))
+        published = []
+        try:
+            for path in destinations:
+                (stage / path.name).replace(path)
+                published.append(path)
+        except BaseException:
+            for path in reversed(published):
+                previous = stage / ("previous-" + path.name)
+                if previous.exists():
+                    previous.replace(path)
+                else:
+                    path.unlink(missing_ok=True)
+            raise
     return written
 
 

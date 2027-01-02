@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 import hashlib
 import json
@@ -11,6 +12,7 @@ import pandas as pd
 import warnings as _warnings
 
 from .config import cfg_get
+from .result_schema import FAILED_STATES, PREDICTION_SUCCESS
 
 _AA_PATTERN = "ACDEFGHIKLMNPQRSTVWY"
 _CDR3_PATTERN = re.compile(rf"C([{_AA_PATTERN}]{{5,30}}?)WG[{_AA_PATTERN}]{{1,2}}G")
@@ -169,17 +171,20 @@ def composite_score(frame: pd.DataFrame, cfg: dict) -> pd.Series:
         )
     original_index = frame.index
     frame = frame.loc[_normalization_rows(frame, cfg)]
-    score = pd.Series(0.0, index=frame.index)
-    total = 0.0
+    contributions, magnitudes = [], []
     scale = max((abs(float(weight)) for metric, weight in weights.items()
                  if metric in frame.columns), default=0.0)
     for metric, weight in weights.items():
         higher_is_better = weight >= 0
         magnitude = abs(float(weight)) / scale if scale else 0.0
-        score += _zscore(frame[metric], higher_is_better) * magnitude
-        total += magnitude
+        contributions.append((_zscore(frame[metric], higher_is_better) * magnitude).to_numpy())
+        magnitudes.append(magnitude)
+    # Preserve small, real differences when larger opposing contributions cancel.
+    total = math.fsum(magnitudes)
+    score = pd.Series(0.0, index=frame.index)
     if total > 0:
-        score = score / total
+        score = pd.Series([math.fsum(row) / total for row in zip(*contributions)],
+                          index=frame.index, dtype=float)
     # Missing CDR-dependent liabilities cannot earn a favorable risk score.
     # Preserve partial flag counts but hold the combined ranking until assessed.
     # Formatting belongs to the presentation layer. Rounding before sorting
@@ -511,9 +516,11 @@ def _failed_prediction_rows(frame: pd.DataFrame) -> pd.Series:
             failed |= frame[column].notna() & frame[column].astype(str).str.strip().ne("")
     if "final_evaluated" in frame:
         failed |= ~frame["final_evaluated"].map(lambda v: isinstance(v, (bool, np.bool_)) and bool(v)).astype(bool)
-    for column in ("prediction_status", "status"):
-        if column in frame:
-            failed |= frame[column].astype(str).str.strip().str.lower().isin({"failed", "error", "interrupted", "cancelled", "canceled"})
+    if "prediction_status" in frame:
+        status = frame["prediction_status"]
+        failed |= status.notna() & ~status.astype(str).str.strip().str.lower().isin(PREDICTION_SUCCESS)
+    if "status" in frame:
+        failed |= frame["status"].astype(str).str.strip().str.lower().isin(FAILED_STATES)
     return failed
 
 

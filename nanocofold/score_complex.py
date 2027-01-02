@@ -44,6 +44,25 @@ def sample_selection_label(source):
             "opendde": "first_diffusion_sample"}.get(source, "first_retained_engine_model")
 
 
+def _input_identity(pred: PredictionFiles) -> tuple:
+    """Bind cached state to the sample and file versions loaded for this call."""
+    def stamp(path):
+        if path is None:
+            return None
+        resolved = Path(path).resolve()
+        try:
+            stat = resolved.stat()
+        except FileNotFoundError:
+            return (resolved, None)
+        return (resolved, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+    paths = [pred.cif, pred.scores_npz, pred.confidence_json, pred.pae_npz]
+    if pred.source == "chai1":
+        index = pred.cif.stem.rsplit("_", 1)[-1]
+        paths.append(pred.cif.parent / f"chain_axis_idx_{index}.json")
+    return (pred.source, pred.sample_index, *(stamp(p) for p in paths))
+
+
 @dataclass
 class ScoringContext:
     """Read-only per-model inputs; never shared between prediction files."""
@@ -57,24 +76,45 @@ class ScoringContext:
     ca_plddt: dict[str, float]
     cb_plddt: dict[str, float]
     chain_sasa: dict[str, float] = field(default_factory=dict)
+    input_identity: tuple = field(init=False, repr=False)
+
+    def __post_init__(self):
+        self.input_identity = _input_identity(self.pred)
 
 
 def prepare_scoring_context(pred: PredictionFiles, *, structure=None) -> ScoringContext:
-    structure = pdb_io.load_structure(pred.cif) if structure is None else structure
+    identity = _input_identity(pred)
+    if structure is None:
+        structure = pdb_io.load_structure(pred.cif, strict=True)
+    else:
+        pdb_io.validate_prediction_atoms(structure)
+    if len(structure) != 1:
+        raise ValueError("하나의 점수 파일에는 좌표 모델 하나만 대응해야 합니다.")
     labels, index_map = build_index_map(structure)
     pae = load_pae(pred)
     if pae is not None:
         validate_pae(pae, len(labels))
-    maps = [pdb_io.parse_plddt(structure),
-            pdb_io.parse_atom_plddt(structure, atom_mode="ca"),
-            pdb_io.parse_atom_plddt(structure, atom_mode="cb")]
-    maps = [values if any(value > 0 for value in values.values()) else {} for values in maps]
-    return ScoringContext(pred, structure, labels, index_map, pae, load_confidence(pred), *maps)
+    # Both adapters define their coordinate B column on the 0–100 scale,
+    # even when all values happen to be below one. Zero is valid there.
+    infer_scale = pred.source not in {"opendde", "colabfold"}
+    if not infer_scale:
+        pdb_io.validate_percent_confidence(structure)
+    maps = [pdb_io.parse_plddt(structure, normalize=infer_scale),
+            pdb_io.parse_atom_plddt(structure, atom_mode="ca", normalize=infer_scale),
+            pdb_io.parse_atom_plddt(structure, atom_mode="cb", normalize=infer_scale)]
+    if infer_scale:
+        maps = [values if any(value > 0 for value in values.values()) else {} for values in maps]
+    context = ScoringContext(pred, structure, labels, index_map, pae, load_confidence(pred), *maps)
+    if context.input_identity != identity:
+        raise ValueError("채점 중 구조 또는 점수 파일이 변경되었습니다.")
+    return context
 
 
 def prediction_structures(directory: Path) -> list[Path]:
     """Keep one unambiguous file per engine sample, independent of directory order."""
-    files = sorted(directory.glob("*.cif"), key=model_order) or sorted(directory.glob("*.pdb"), key=model_order)
+    cif = sorted(directory.glob("*.cif"), key=model_order)
+    pdb = sorted(directory.glob("*.pdb"), key=model_order)
+    files = sorted(cif + pdb, key=model_order)
     numbered = {}
     for path in files:
         number = _sample_number(path)
@@ -85,7 +125,7 @@ def prediction_structures(directory: Path) -> list[Path]:
         numbered[number] = path
     if numbered:
         return list(numbered.values())
-    return files
+    return cif or pdb
 
 
 def find_prediction_files(path: str | Path, name: str | None = None, *, model_index: int | None = None) -> PredictionFiles:
@@ -114,7 +154,7 @@ def find_prediction_files(path: str | Path, name: str | None = None, *, model_in
         if not cif_candidates:
             raise FileNotFoundError(f"model {model_index} 출력이 없습니다: {path}")
     cif = cif_candidates[0]
-    sample_index = int(cif.stem.rsplit("_", 1)[-1]) if cif.stem.rsplit("_", 1)[-1].isdigit() else None
+    sample_index = _sample_number(cif)
     source = "chai1" if cif.name.startswith("pred.model_idx_") else "opendde" if cif.name.startswith("opendde_model_") else "colabfold" if cif.name.startswith("colabfold_model_") else "boltz2"
     sample_selection = "explicit_model_index" if model_index is not None else sample_selection_label(source)
 
@@ -151,23 +191,53 @@ def build_index_map(structure) -> tuple[list[str], dict[str, int]]:
             for res in pdb_io.iter_residues(chain):
                 labels.append(pdb_io.residue_label(res, chain.id))
         break
+    if len(set(labels)) != len(labels):
+        raise ValueError("서로 다른 잔기의 표시 번호가 겹쳐 PAE 축을 지정할 수 없습니다.")
     return labels, {label: i for i, label in enumerate(labels)}
 
 
+def real_array(values, name: str) -> np.ndarray:
+    """Reject non-numeric tokens before NumPy can coerce mixed JSON or discard imaginary parts."""
+    if isinstance(values, np.ndarray):
+        if values.dtype.kind not in "iuf":
+            raise ValueError(f"{name} 값은 실수 또는 정수여야 합니다.")
+        return values
+    # Object dtype retains e.g. True next to 1.5 until both have been checked.
+    raw = np.asarray(values, dtype=object)
+    if any(type(x) not in (int, float) and not isinstance(x, (np.integer, np.floating)) for x in raw.flat):
+        raise ValueError(f"{name} 값은 실수 또는 정수여야 합니다.")
+    try:
+        return raw.astype(np.float64)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ValueError(f"{name} 숫자 변환 오류") from exc
+
+
 def load_pae(pred: PredictionFiles) -> np.ndarray | None:
-    for path in (pred.scores_npz, pred.pae_npz):
+    return load_pae_sources(pred.scores_npz, pred.pae_npz)
+
+
+def load_pae_sources(*sources: Path | None) -> np.ndarray | None:
+    """Read every PAE occurrence, including aliases within the same archive."""
+    result = None
+    for path in sources:
         if path and path.exists():
             with np.load(path, allow_pickle=False) as data:
                 for key in ("pae", "PAE"):
                     if key in data:
-                        array = np.asarray(data[key], dtype=np.float64)
-                        validate_pae(array)
-                        return array
-    return None
+                        raw = data[key]
+                        validate_pae(raw)
+                        array = raw.astype(np.float64, copy=False)
+                        if raw.dtype.itemsize > 8:
+                            validate_pae(array)
+                        if result is not None and not np.array_equal(result, array):
+                            raise ValueError("동일한 모델에 서로 다른 PAE 행렬이 저장되어 있습니다.")
+                        result = array
+    return result
 
 
 def validate_pae(pae: np.ndarray, residue_count: int | None = None) -> None:
-    if (pae.ndim != 2 or pae.shape[0] == 0 or pae.shape[0] != pae.shape[1]
+    if (not isinstance(pae, np.ndarray) or pae.dtype.kind not in "iuf"
+            or pae.ndim != 2 or pae.shape[0] == 0 or pae.shape[0] != pae.shape[1]
             or not np.isfinite(pae).all() or np.any(pae < 0)):
         raise ValueError("PAE 행렬은 비음수 유한값의 정방 행렬이어야 합니다.")
     if residue_count is not None and pae.shape != (residue_count, residue_count):
@@ -182,8 +252,12 @@ def load_confidence(pred: PredictionFiles) -> dict:
         with np.load(pred.scores_npz, allow_pickle=False) as data:
             for key in ("iptm", "ptm", "aggregate_score", "confidence_score", "plddt"):
                 if key in data:
-                    value = data[key]
-                    out[key] = float(np.mean(value)) if np.ndim(value) else float(value)
+                    value = real_array(data[key], key)
+                    if not value.size or (key != "plddt" and value.size != 1):
+                        raise ValueError(f"{key} 점수에는 모델 하나의 값이 필요합니다.")
+                    if not np.isfinite(value).all() or (key in {"iptm", "ptm"} and not 0 <= value.item() <= 1):
+                        raise ValueError(f"{key} 점수가 유효 범위를 벗어났습니다.")
+                    out[key] = float(np.mean(value, dtype=float)) if key == "plddt" else float(value.item())
             for key in ("per_chain_ptm", "per_chain_pair_iptm", "has_inter_chain_clashes", "chain_chain_clashes"):
                 if key in data:
                     out[key] = data[key].tolist()
@@ -554,7 +628,7 @@ def resolve_hotspot_labels(hotspots, target_chain: str, index_map: dict[str, int
 
 
 def _finite_confidence(value) -> float:
-    if isinstance(value, (bool, np.bool_)) or value is None:
+    if isinstance(value, (bool, np.bool_, complex, np.complexfloating)) or value is None:
         return float("nan")
     try:
         numeric = float(value)
@@ -563,18 +637,20 @@ def _finite_confidence(value) -> float:
     return numeric if np.isfinite(numeric) and 0 <= numeric <= 1 else float("nan")
 
 
-def target_binder_iptm(confidence: dict, target_chain: str, binder_chain: str,
-                       chain_ids: list[str], *, source: str = "generic") -> tuple[float, str, str | None]:
-    """Use pair confidence only with the engine's established chain-axis mapping."""
+def directional_pair_iptm(confidence: dict, target_chain: str, binder_chain: str,
+                          chain_ids: list[str], *, source: str = "generic",
+                          verified_entry_order: bool = False):
+    """Read only a validated directional pair. Global confidence has no direction."""
     values = None
     pair_source = "unavailable"
     matrix = confidence.get("pair_chains_iptm")
-    if isinstance(matrix, dict):
+    if isinstance(matrix, dict) and source not in {"chai1", "opendde"}:
         forward, reverse = matrix.get(target_chain), matrix.get(binder_chain)
         if isinstance(forward, dict) and isinstance(reverse, dict):
             values = forward.get(binder_chain), reverse.get(target_chain)
             pair_source = "pair_chains_iptm_chain_labels_directional_minimum"
-        elif source == "boltz2" and chain_ids == [chr(65 + i) for i in range(len(chain_ids))]:
+        elif ((source == "boltz2" or (source == "generic" and verified_entry_order))
+              and chain_ids == [chr(65 + i) for i in range(len(chain_ids))]):
             # Boltz confidence JSON uses zero-based asym indices; the adapter
             # validates output chain/sequence order against this canonical input.
             a, b = str(chain_ids.index(target_chain)), str(chain_ids.index(binder_chain))
@@ -587,12 +663,14 @@ def target_binder_iptm(confidence: dict, target_chain: str, binder_chain: str,
     if values is None and isinstance(ids, list) and all(isinstance(i, str) for i in ids):
         if len(ids) == len(chain_ids) and len(set(ids)) == len(ids) and set(ids) == set(chain_ids):
             key = "per_chain_pair_iptm" if isinstance(axis, dict) else "chain_pair_iptm"
-            if isinstance(axis, dict) or (source == "opendde" and confidence.get("engine") == "opendde"):
+            if ((isinstance(axis, dict) and source != "opendde") or
+                    (isinstance(axis, list) and source == "opendde" and confidence.get("engine") == "opendde")):
                 try:
-                    pairs = np.asarray(confidence.get(key), dtype=float)
+                    pairs = real_array(confidence.get(key), key)
                     if pairs.ndim == 3 and pairs.shape[0] == 1:
                         pairs = pairs[0]
-                    if pairs.shape == (len(ids), len(ids)):
+                    if (pairs.shape == (len(ids), len(ids)) and np.isfinite(pairs).all()
+                            and np.all((pairs >= 0) & (pairs <= 1))):
                         a, b = ids.index(target_chain), ids.index(binder_chain)
                         values = pairs[a, b], pairs[b, a]
                         pair_source = ("chai1_native_axis_pair_directional_minimum" if isinstance(axis, dict)
@@ -602,7 +680,16 @@ def target_binder_iptm(confidence: dict, target_chain: str, binder_chain: str,
     if values is not None:
         forward, reverse = map(_finite_confidence, values)
         if np.isfinite(forward) and np.isfinite(reverse):
-            return min(forward, reverse), pair_source, None
+            return (forward, reverse), pair_source
+    return (None, None), "unavailable"
+
+
+def target_binder_iptm(confidence: dict, target_chain: str, binder_chain: str,
+                       chain_ids: list[str], *, source: str = "generic") -> tuple[float, str, str | None]:
+    """Use pair confidence only with the engine's established chain-axis mapping."""
+    values, pair_source = directional_pair_iptm(confidence, target_chain, binder_chain, chain_ids, source=source)
+    if None not in values:
+        return min(values), pair_source, None
     if len(chain_ids) == 2 and set(chain_ids) == {target_chain, binder_chain}:
         value = _finite_confidence(confidence.get("iptm", confidence.get("protein_iptm")))
         return value, "native_global_iptm_two_chain_complex", None if np.isfinite(value) else "native ipTM 미제공 또는 유효하지 않음"
@@ -653,9 +740,14 @@ def score_complex(
 ) -> dict:
     """예측 복합체 하나에 대한 전체 계면 지표 계산."""
     structure_path = Path(structure_path)
-    pred = pred or find_prediction_files(structure_path)
+    if target_chain == binder_chain:
+        raise ValueError("접촉 분석에는 서로 다른 두 체인이 필요합니다.")
+    pred = pred or (context.pred if context is not None else find_prediction_files(structure_path))
+    expected = pred.cif.parent if structure_path.is_dir() else pred.cif
+    if expected.resolve() != structure_path.resolve():
+        raise ValueError("요청한 좌표 경로가 채점할 예측 모델과 다릅니다.")
     context = context or prepare_scoring_context(pred)
-    if context.pred.cif.resolve() != pred.cif.resolve():
+    if context.input_identity != _input_identity(pred):
         raise ValueError("채점 사전 로드 입력과 예측 모델 파일이 다릅니다.")
     structure = context.structure
     chain_ids = pdb_io.chain_ids(structure)
@@ -896,7 +988,7 @@ def quality_metric_value(key: str, raw) -> float:
     their original values intact, but never let an invalid range or a boolean
     count become positive evidence at a quality threshold.
     """
-    if isinstance(raw, (bool, np.bool_)):
+    if isinstance(raw, (bool, np.bool_, complex, np.complexfloating)):
         return float("nan")
     try:
         number = float(raw)
@@ -1018,7 +1110,9 @@ def _run_official_ipsae(
         if diagnostics is not None:
             diagnostics.update(error=f"Official ipSAE script not found: {script_path}", stage="script_lookup")
         return None
-    pae_array = np.asarray(pae, dtype=np.float32)
+    raw_pae = real_array(pae, "PAE")
+    validate_pae(raw_pae, len(labels))
+    pae_array = np.asarray(raw_pae, dtype=np.float32)
     validate_pae(pae_array, len(labels))
     plddt_array = (np.asarray(plddt, dtype=np.float32) if plddt is not None
                    else np.full(len(labels), np.nan, dtype=np.float32))
